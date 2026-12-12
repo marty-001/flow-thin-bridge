@@ -39,6 +39,7 @@ ALLOWED_VIDEO_HOST_SUFFIXES = (
     "labs.google",
     "docs.google.com",
 )
+MAX_VIDEO_BYTES = 200 * 1024 * 1024
 
 LOCK = threading.RLock()
 STATE: dict[str, Any] = {
@@ -68,6 +69,25 @@ def is_allowed_video_url(url: str) -> bool:
         return any(host == s or (s.startswith(".") and host.endswith(s)) for s in ALLOWED_VIDEO_HOST_SUFFIXES)
     except Exception:
         return False
+
+
+class _SafeGoogleRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if not is_allowed_video_url(newurl):
+            raise ValueError(f"拒绝重定向到非 Google HTTPS 域名: {newurl}")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def download_google_video_bytes(url: str) -> bytes:
+    if not is_allowed_video_url(url):
+        raise ValueError("拒绝非 Google HTTPS 下载域名")
+    opener = urllib.request.build_opener(_SafeGoogleRedirectHandler())
+    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+    with opener.open(req, timeout=60) as resp:
+        data = resp.read(MAX_VIDEO_BYTES + 1)
+    if len(data) > MAX_VIDEO_BYTES:
+        raise ValueError("下载视频体积超出 200MB 安全上限")
+    return data
 
 
 def save_mp4_atomic(target: Path, out_dir: Path, data: bytes) -> None:
@@ -210,11 +230,21 @@ class MinimalThinHandler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         parsed = urlparse(self.path)
-        length = int(self.headers.get("Content-Length") or 0)
-        if length > 200 * 1024 * 1024:
-            self._json({"ok": False, "error": "payload too large"}, 413)
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            self._json({"ok": False, "error": "invalid Content-Length"}, 400)
             return
-        body = json.loads(self.rfile.read(length).decode("utf-8", errors="replace")) if length else {}
+        if length < 0 or length > MAX_VIDEO_BYTES:
+            self._json({"ok": False, "error": "payload too large or invalid"}, 413)
+            return
+        try:
+            body = json.loads(self.rfile.read(length).decode("utf-8", errors="replace")) if length else {}
+            if not isinstance(body, dict):
+                raise ValueError("JSON root must be object")
+        except Exception:
+            self._json({"ok": False, "error": "invalid JSON body"}, 400)
+            return
 
         if parsed.path == "/api/thin/report":
             wid = str(body.get("worker_id") or "")
@@ -257,10 +287,7 @@ class MinimalThinHandler(BaseHTTPRequestHandler):
                             raw = base64.b64decode(b64)
                             save_mp4_atomic(target, STATE["out_dir"], raw)
                         elif vurl:
-                            if not is_allowed_video_url(vurl):
-                                raise ValueError("拒绝非 Google HTTPS 下载域名")
-                            with urllib.request.urlopen(vurl, timeout=60) as resp:
-                                save_mp4_atomic(target, STATE["out_dir"], resp.read())
+                            save_mp4_atomic(target, STATE["out_dir"], download_google_video_bytes(vurl))
                         else:
                             raise ValueError("未收到 video_b64 或 video_url")
                         it["status"] = "completed"
