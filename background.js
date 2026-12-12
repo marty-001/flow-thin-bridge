@@ -28,12 +28,14 @@ chrome.runtime.onInstalled?.addListener(ensureKeepAwake);
 // 长连接保活：接收 content.js 心跳，防止 MV3 Service Worker 休眠
 chrome.runtime.onConnect.addListener((port) => {
   if (!port || port.name !== "thin-keepalive") return;
+  if (port.sender && port.sender.id !== chrome.runtime.id) return;
   port.onMessage.addListener(() => {
     ensureKeepAwake();
   });
 });
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  if (!sender || sender.id !== chrome.runtime.id) return;
   if (!msg || !msg.type) return;
 
   if (msg.type === "THIN_CLOSE_TAB") {

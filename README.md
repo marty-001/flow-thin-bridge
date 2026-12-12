@@ -3,7 +3,7 @@
   <h1>Flow 极薄桥接插件（Flow Thin Bridge）</h1>
   <p><b>面向 Google Flow 与 Google Vids 的轻量级批量自动化桥接插件</b></p>
   <p>
-    <img src="https://img.shields.io/badge/Version-v1.2.47-0ea5e9?style=flat-square" alt="version" />
+    <img src="https://img.shields.io/badge/Version-v1.2.48-0ea5e9?style=flat-square" alt="version" />
     <img src="https://img.shields.io/badge/Manifest-V3-10b981?style=flat-square" alt="MV3" />
     <img src="https://img.shields.io/badge/Browser-Chrome%20%7C%20Brave%20%7C%20Edge-6366f1?style=flat-square" alt="browser" />
     <img src="https://img.shields.io/badge/License-MIT-f59e0b?style=flat-square" alt="license" />
@@ -14,7 +14,7 @@
 
 ## 一、项目简介
 
-**Flow 极薄桥接插件（v1.2.47）**是一款面向 **Google Flow** 与 **Google Vids** 的轻量级批量自动化桥接插件，可无缝搭配 **反重力（Antigravity）、Codex、Claude Code、Cursor** 等各类支持本地脚本运行的 AI 工具及本地调度端使用。
+**Flow 极薄桥接插件（v1.2.48）**是一款面向 **Google Flow** 与 **Google Vids** 的轻量级批量自动化桥接插件，可无缝搭配 **反重力（Antigravity）、Codex、Claude Code、Cursor** 等各类支持本地脚本运行的 AI 工具及本地调度端使用。
 
 插件采用**「调度与执行分离」**架构：任务编排、提示词撰写、时长计算、质检重跑与成片剪辑由 AI 工具或本地调度端统一管理；插件本身轻巧精简、不缓存任务进度（网页刷新或重开均不丢单），仅在浏览器后台自动领单并在当前登录态内静默执行，全程不抢占前台焦点、大幅节省 AI 额度。
 

@@ -1,19 +1,16 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""Flow 极薄桥接插件 · 零依赖极简本地后台示例（仅用 Python 标准库）。
+"""Flow 极薄桥接插件 · 零依赖极简本地后台示例（仅用 Python 标准库 · 安全加固版）。
 
 用法：
     python examples/minimal_server.py --jobs examples/sample_jobs.json --out-dir ./outputs
 
-说明：
-- 默认监听 http://127.0.0.1:8788，仅限本机访问；
-- 实现插件所需的全部 4 个标准接口：
-    1) GET  /api/thin/next-job
-    2) GET  /api/media?path=...
-    3) POST /api/thin/report
-    4) GET  /api/thin/status
-- 支持浏览器直传 video_b64（含合法 MP4 ftyp 文件头校验）与 video_url 自动下载落盘；
-- 默认防重复提交：submitted 超时不会自动重提，避免重复扣积分。
+安全设计：
+- 仅监听本机回环 127.0.0.1:8788，不向外部网页开放 CORS (*)，防止恶意网页跨站探测本机接口；
+- /api/media 仅允许读取任务队列中明确登记且后缀为图片格式的白名单文件，杜绝任意本地文件读取；
+- 成片保存路径严格净化文件名并锁定在 --out-dir 内，防止路径穿越；
+- video_url 下载仅放行 https:// 官方 Google 域名，防止 SSRF；
+- 默认防重复提交：submitted 状态不自动重提，避免重复扣积分。
 """
 from __future__ import annotations
 
@@ -21,6 +18,7 @@ import argparse
 import base64
 import json
 import mimetypes
+import re
 import threading
 import time
 import urllib.request
@@ -32,32 +30,77 @@ from urllib.parse import parse_qs, unquote, urlparse
 
 HOST = "127.0.0.1"
 PORT = 8788
+ALLOWED_IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".gif"}
+ALLOWED_VIDEO_HOST_SUFFIXES = (
+    ".googleusercontent.com",
+    ".googlevideo.com",
+    ".googleapis.com",
+    "flow.google.com",
+    "labs.google",
+    "docs.google.com",
+)
 
 LOCK = threading.RLock()
-STATE: dict[str, Any] = {"items": [], "workers": {}, "out_dir": Path("./outputs")}
+STATE: dict[str, Any] = {
+    "items": [],
+    "workers": {},
+    "out_dir": Path("./outputs"),
+    "allowed_media": set(),
+}
 
 
 def now_str() -> str:
     return datetime.now().strftime("%H:%M:%S")
 
 
-def save_mp4_atomic(target: Path, data: bytes) -> None:
+def safe_clip_name(name: str, fallback: str) -> str:
+    cleaned = re.sub(r'[\\/:*?"<>|\r\n]+', "_", str(name or "").strip())
+    cleaned = re.sub(r"\.{2,}", "_", cleaned).strip(". _")
+    return cleaned or fallback
+
+
+def is_allowed_video_url(url: str) -> bool:
+    try:
+        u = urlparse(url)
+        if u.scheme != "https" or not u.hostname:
+            return False
+        host = u.hostname.lower()
+        return any(host == s or (s.startswith(".") and host.endswith(s)) for s in ALLOWED_VIDEO_HOST_SUFFIXES)
+    except Exception:
+        return False
+
+
+def save_mp4_atomic(target: Path, out_dir: Path, data: bytes) -> None:
+    resolved_target = target.resolve()
+    resolved_root = out_dir.resolve()
+    if resolved_root not in resolved_target.parents:
+        raise ValueError("拒绝写入输出目录之外的路径")
     if len(data) < 50_000 or b"ftyp" not in data[:32]:
         raise ValueError(f"非法 MP4 数据 (len={len(data)})")
-    target.parent.mkdir(parents=True, exist_ok=True)
-    tmp = target.with_suffix(".tmp.mp4")
+    resolved_root.mkdir(parents=True, exist_ok=True)
+    tmp = resolved_target.with_suffix(".tmp.mp4")
     tmp.write_bytes(data)
-    tmp.replace(target)
+    tmp.replace(resolved_target)
 
 
-def load_jobs(jobs_path: Path, out_dir: Path) -> list[dict[str, Any]]:
+def load_jobs(jobs_path: Path, out_dir: Path) -> tuple[list[dict[str, Any]], set[str]]:
     raw = json.loads(jobs_path.read_text(encoding="utf-8"))
     items = []
+    allowed_media: set[str] = set()
     for idx, j in enumerate(raw, 1):
-        jid = str(j.get("job_id") or f"shot_{idx:02d}")
-        clip = str(j.get("clip_name") or jid)
-        save_path = out_dir / f"{clip}.mp4"
+        jid = safe_clip_name(j.get("job_id") or f"shot_{idx:02d}", f"shot_{idx:02d}")
+        clip = safe_clip_name(j.get("clip_name") or jid, jid)
+        save_path = (out_dir / f"{clip}.mp4").resolve()
         already = save_path.is_file() and save_path.stat().st_size > 50_000
+
+        ref_raw = str(j.get("ref_image_path") or "").strip()
+        ref_resolved = ""
+        if ref_raw:
+            rp = Path(ref_raw).resolve()
+            if rp.is_file() and rp.suffix.lower() in ALLOWED_IMAGE_EXTS:
+                ref_resolved = str(rp)
+                allowed_media.add(ref_resolved)
+
         items.append({
             "job_id": jid,
             "clip_name": clip,
@@ -66,14 +109,14 @@ def load_jobs(jobs_path: Path, out_dir: Path) -> list[dict[str, Any]]:
             "model": str(j.get("model") or "veo_3_1_lite_low_priority"),
             "seconds": int(j.get("seconds") or 8),
             "aspect_ratio": str(j.get("aspect_ratio") or "9:16"),
-            "ref_image_name": str(j.get("ref_image_name") or Path(j["ref_image_path"]).name if j.get("ref_image_path") else ""),
-            "ref_image_path": str(j.get("ref_image_path") or ""),
+            "ref_image_name": str(j.get("ref_image_name") or (Path(ref_resolved).name if ref_resolved else "")),
+            "ref_image_path": ref_resolved,
             "save_path": str(save_path),
             "status": "completed" if already else "queued",
             "worker_id": "",
             "error": "",
         })
-    return items
+    return items, allowed_media
 
 
 class MinimalThinHandler(BaseHTTPRequestHandler):
@@ -84,17 +127,10 @@ class MinimalThinHandler(BaseHTTPRequestHandler):
         raw = json.dumps(obj, ensure_ascii=False).encode("utf-8")
         self.send_response(code)
         self.send_header("Content-Type", "application/json; charset=utf-8")
-        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Content-Length", str(len(raw)))
         self.end_headers()
         self.wfile.write(raw)
-
-    def do_OPTIONS(self) -> None:
-        self.send_response(204)
-        self.send_header("Access-Control-Allow-Origin", "*")
-        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-        self.send_header("Access-Control-Allow-Headers", "Content-Type")
-        self.end_headers()
 
     def do_GET(self) -> None:
         parsed = urlparse(self.path)
@@ -112,16 +148,29 @@ class MinimalThinHandler(BaseHTTPRequestHandler):
             return
 
         if parsed.path == "/api/media":
-            raw_path = unquote((qs.get("path") or [""])[0])
-            p = Path(raw_path)
-            if not raw_path or not p.is_file():
+            raw_path = unquote((qs.get("path") or [""])[0]).strip()
+            if not raw_path:
+                self._json({"ok": False, "error": "missing path"}, 400)
+                return
+            try:
+                resolved = str(Path(raw_path).resolve())
+            except Exception:
+                self._json({"ok": False, "error": "invalid path"}, 400)
+                return
+            with LOCK:
+                allowed = resolved in STATE["allowed_media"]
+            p = Path(resolved)
+            if not allowed or p.suffix.lower() not in ALLOWED_IMAGE_EXTS:
+                self._json({"ok": False, "error": "forbidden media path"}, 403)
+                return
+            if not p.is_file():
                 self._json({"ok": False, "error": "file not found"}, 404)
                 return
-            mime = mimetypes.guess_type(str(p))[0] or "application/octet-stream"
+            mime = mimetypes.guess_type(str(p))[0] or "image/jpeg"
             data = p.read_bytes()
             self.send_response(200)
             self.send_header("Content-Type", mime)
-            self.send_header("Access-Control-Allow-Origin", "*")
+            self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
             self.wfile.write(data)
@@ -162,6 +211,9 @@ class MinimalThinHandler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         parsed = urlparse(self.path)
         length = int(self.headers.get("Content-Length") or 0)
+        if length > 200 * 1024 * 1024:
+            self._json({"ok": False, "error": "payload too large"}, 413)
+            return
         body = json.loads(self.rfile.read(length).decode("utf-8", errors="replace")) if length else {}
 
         if parsed.path == "/api/thin/report":
@@ -203,10 +255,12 @@ class MinimalThinHandler(BaseHTTPRequestHandler):
                             if "," in b64[:80]:
                                 b64 = b64.split(",", 1)[1]
                             raw = base64.b64decode(b64)
-                            save_mp4_atomic(target, raw)
+                            save_mp4_atomic(target, STATE["out_dir"], raw)
                         elif vurl:
+                            if not is_allowed_video_url(vurl):
+                                raise ValueError("拒绝非 Google HTTPS 下载域名")
                             with urllib.request.urlopen(vurl, timeout=60) as resp:
-                                save_mp4_atomic(target, resp.read())
+                                save_mp4_atomic(target, STATE["out_dir"], resp.read())
                         else:
                             raise ValueError("未收到 video_b64 或 video_url")
                         it["status"] = "completed"
@@ -223,7 +277,7 @@ class MinimalThinHandler(BaseHTTPRequestHandler):
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description="Flow 极薄桥接插件 · 极简本地后台示例")
+    ap = argparse.ArgumentParser(description="Flow 极薄桥接插件 · 极简本地后台示例（安全加固版）")
     ap.add_argument("--jobs", default="examples/sample_jobs.json", help="分镜任务 JSON 路径")
     ap.add_argument("--out-dir", default="./outputs", help="成片输出目录")
     ap.add_argument("--port", type=int, default=PORT, help="本地监听端口（插件默认 8788）")
@@ -231,10 +285,12 @@ def main() -> None:
 
     out_dir = Path(args.out_dir).resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
+    items, allowed_media = load_jobs(Path(args.jobs), out_dir)
     STATE["out_dir"] = out_dir
-    STATE["items"] = load_jobs(Path(args.jobs), out_dir)
+    STATE["items"] = items
+    STATE["allowed_media"] = allowed_media
 
-    print(f"[{now_str()}] 🟢 极简本地后台已启动: http://{HOST}:{args.port}", flush=True)
+    print(f"[{now_str()}] 🟢 极简本地后台已启动: http://{HOST}:{args.port} (安全白名单图片: {len(allowed_media)})", flush=True)
     print(f"[{now_str()}] 📋 已载入 {len(STATE['items'])} 条任务，成片输出目录: {out_dir}", flush=True)
     ThreadingHTTPServer((HOST, args.port), MinimalThinHandler).serve_forever()
 

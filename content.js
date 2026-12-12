@@ -2,7 +2,7 @@
   "use strict";
   if (window.self !== window.top) return;
 
-  const WORKER_ID = "thin_v1247_" + Math.random().toString(36).slice(2, 8);
+  const WORKER_ID = "thin_v1248_" + Math.random().toString(36).slice(2, 8);
   const IS_VIDS = location.hostname === "docs.google.com" && location.pathname.startsWith("/videos/");
   let vidsInFlightCount = 0;
   let enabled = true;
@@ -341,7 +341,7 @@
   }
 
   window.addEventListener("message", (ev) => {
-    if (ev.source !== window || !ev.data) return;
+    if (ev.source !== window || ev.origin !== location.origin || !ev.data) return;
     if (ev.data.type === "THIN_UPLOAD_IMAGES_DONE") {
       uploadingImgs = false;
       const up = Number(ev.data.uploaded || 0);
@@ -483,14 +483,14 @@
       const reqId = "cr_" + Date.now() + "_" + Math.random().toString(36).slice(2, 6);
       let done = false;
       const onMsg = (ev) => {
-        if (ev.source !== window || !ev.data || ev.data.type !== "THIN_CREDITS_RESULT") return;
+        if (ev.source !== window || ev.origin !== location.origin || !ev.data || ev.data.type !== "THIN_CREDITS_RESULT") return;
         if (ev.data.requestId !== reqId) return;
         done = true;
         window.removeEventListener("message", onMsg);
         resolve(ev.data);
       };
       window.addEventListener("message", onMsg);
-      window.postMessage({ type: "THIN_PROBE_CREDITS", requestId: reqId, allowAvatarClick, force }, "*");
+      window.postMessage({ type: "THIN_PROBE_CREDITS", requestId: reqId, allowAvatarClick, force }, location.origin);
       setTimeout(() => {
         if (done) return;
         window.removeEventListener("message", onMsg);
@@ -558,7 +558,7 @@
             try { already = sessionStorage.getItem("__thin_last_reload_tok") === d.reload_ext_token; } catch (_re) {}
             if (!already) {
               try { sessionStorage.setItem("__thin_last_reload_tok", d.reload_ext_token); } catch (_re) {}
-              window.postMessage({ type: "THIN_SCHEDULE_PAGE_RELOAD", delayMs: 1800 }, "*");
+              window.postMessage({ type: "THIN_SCHEDULE_PAGE_RELOAD", delayMs: 1800 }, location.origin);
               chrome.runtime.sendMessage({ type: "THIN_RELOAD_SELF" }, () => {});
               return;
             }
@@ -575,7 +575,7 @@
       return;
     }
     // Always scan DOM for newly completed videos even while submitting/cooling/slots full
-    window.postMessage({ type: "THIN_SCAN_DOM" }, "*");
+    window.postMessage({ type: "THIN_SCAN_DOM" }, location.origin);
     if (busy && busySince > 0 && Date.now() - busySince > 55000) {
       busy = false;
       busySince = 0;
@@ -631,7 +631,7 @@
       window.__thinPendingReloadTok = "";
       try { sessionStorage.setItem("__thin_last_reload_tok", tok); } catch (_re) {}
       renderPill("🔄 正在热重载插件...", "#0369a1");
-      window.postMessage({ type: "THIN_SCHEDULE_PAGE_RELOAD", delayMs: 1800 }, "*");
+      window.postMessage({ type: "THIN_SCHEDULE_PAGE_RELOAD", delayMs: 1800 }, location.origin);
       chrome.runtime.sendMessage({ type: "THIN_RELOAD_SELF" }, () => {});
       return;
     }
@@ -647,7 +647,7 @@
         if (!already) {
           try { sessionStorage.setItem("__thin_last_reload_tok", d.reload_ext_token); } catch (_re) {}
           renderPill("🔄 正在热重载插件...", "#0369a1");
-          window.postMessage({ type: "THIN_SCHEDULE_PAGE_RELOAD", delayMs: 1800 }, "*");
+          window.postMessage({ type: "THIN_SCHEDULE_PAGE_RELOAD", delayMs: 1800 }, location.origin);
           chrome.runtime.sendMessage({ type: "THIN_RELOAD_SELF" }, () => {});
           return;
         }
@@ -668,7 +668,7 @@
         lastUploadToken = d.upload_images_token;
         uploadingImgs = true;
         renderPill(`📤 正在上传 ${d.upload_images.length} 张图...`, "#0369a1");
-        window.postMessage({ type: "THIN_UPLOAD_IMAGES", token: d.upload_images_token, images: d.upload_images }, "*");
+        window.postMessage({ type: "THIN_UPLOAD_IMAGES", token: d.upload_images_token, images: d.upload_images }, location.origin);
         return;
       }
       if (d.paused) {
@@ -677,17 +677,17 @@
         return;
       }
       if (d.pending_uuids && d.pending_uuids.length) {
-        window.postMessage({ type: "THIN_HARVEST_UUIDS", items: d.pending_uuids }, "*");
+        window.postMessage({ type: "THIN_HARVEST_UUIDS", items: d.pending_uuids }, location.origin);
       }
       if (d.pending_vids_jobs && d.pending_vids_jobs.length) {
-        window.postMessage({ type: "THIN_HARVEST_VIDS", items: d.pending_vids_jobs }, "*");
+        window.postMessage({ type: "THIN_HARVEST_VIDS", items: d.pending_vids_jobs }, location.origin);
       }
       if (d.has_job && d.job) {
         busy = true;
         busySince = Date.now();
         activeJobId = d.job.job_id;
         renderPill(`🚀 提交中: ${d.job.clip_name.slice(0, 18)}`, "#1d4ed8");
-        window.postMessage({ type: "THIN_EXEC_JOB", job: d.job }, "*");
+        window.postMessage({ type: "THIN_EXEC_JOB", job: d.job }, location.origin);
       } else {
         renderPill("🟢 极薄桥接: 待命", "#065f46");
       }
@@ -702,9 +702,7 @@
         const items = Array.isArray(res.items) ? res.items : [];
         if (items.length > 0) {
           window.postMessage(
-            { type: "THIN_HARVEST_FLOW_JOBS", items, myAccount: String(cachedFlowEmail || "").toLowerCase() },
-            "*"
-          );
+            { type: "THIN_HARVEST_FLOW_JOBS", items, myAccount: String(cachedFlowEmail || "").toLowerCase() }, location.origin);
         }
       });
     } catch (_e) {}

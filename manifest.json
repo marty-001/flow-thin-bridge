@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Flow 极薄桥接插件",
-  "version": "1.2.47",
+  "version": "1.2.48",
   "description": "零状态极薄插件：仅负责从本地控制台领单并在 Google Flow / Google Vids 提交生成，结果直接回传后端静默下载（含多浏览器防睡眠保活）。",
   "icons": {
     "16": "icons/icon16.png",

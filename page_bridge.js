@@ -395,7 +395,7 @@
     window.postMessage({
       type: "THIN_PAGE_REPORT",
       payload: { job_id: jobId, status: "completed", video_url: videoUrl },
-    }, "*");
+    }, location.origin);
   }
 
   function scanDomForPendingVideos() {
@@ -825,7 +825,7 @@
     window.postMessage({
       type: "THIN_PAGE_REPORT",
       payload,
-    }, "*");
+    }, location.origin);
   }
 
   // ==================== FlowCue 对标：MAIN 世界积分与账号邮箱精准探测（v1.2.4 后台防降频） ====================
@@ -1133,7 +1133,7 @@
   }
 
   window.addEventListener("message", async (ev) => {
-    if (ev.source !== window || !ev.data) return;
+    if (ev.source !== window || ev.origin !== location.origin || !ev.data) return;
     if (ev.data.type === "THIN_SCHEDULE_PAGE_RELOAD") {
       const delayMs = Math.max(800, Math.min(8000, Number(ev.data.delayMs || 1800)));
       if (!window.__thinScheduledPageReload) {
@@ -1287,7 +1287,7 @@
         if (okDom) uploaded += builtFiles.length;
         else failed += builtFiles.length;
       }
-      window.postMessage({ type: "THIN_UPLOAD_IMAGES_DONE", token, uploaded, failed }, "*");
+      window.postMessage({ type: "THIN_UPLOAD_IMAGES_DONE", token, uploaded, failed }, location.origin);
       return;
     }
     if (ev.data.type === "THIN_SCAN_DOM") {
@@ -1339,9 +1339,9 @@
       const force = !!ev.data.force;
       try {
         const res = await probeFlowCreditsMain(allowClick, force);
-        window.postMessage({ type: "THIN_CREDITS_RESULT", requestId: reqId, ...res }, "*");
+        window.postMessage({ type: "THIN_CREDITS_RESULT", requestId: reqId, ...res }, location.origin);
       } catch (_e) {
-        window.postMessage({ type: "THIN_CREDITS_RESULT", requestId: reqId, credits: null, email: "", creditsText: "" }, "*");
+        window.postMessage({ type: "THIN_CREDITS_RESULT", requestId: reqId, credits: null, email: "", creditsText: "" }, location.origin);
       }
       return;
     }
@@ -1354,7 +1354,7 @@
         window.postMessage({
           type: "THIN_PAGE_REPORT",
           payload: { job_id: item.job_id, status: "completed", video_url: domUrl },
-        }, "*");
+        }, location.origin);
       }
     }
   });
@@ -1842,7 +1842,7 @@
   }
 
   window.addEventListener("message", async (ev) => {
-    if (ev.source !== window || !ev.data || ev.data.type !== "THIN_EXEC_JOB") return;
+    if (ev.source !== window || ev.origin !== location.origin || !ev.data || ev.data.type !== "THIN_EXEC_JOB") return;
     const job = ev.data.job;
     if (!job || !job.job_id) return;
     if (IS_VIDS) {
