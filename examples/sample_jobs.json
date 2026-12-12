@@ -1,0 +1,22 @@
+[
+  {
+    "job_id": "demo_01",
+    "clip_name": "DEMO-01",
+    "prompt": "9:16 vertical cinematic slow push-in shot of morning sunlight streaming across a peaceful desk with a warm cup of coffee, soft natural depth of field, no text, no watermark.",
+    "mode": "VIDEO_FRAMES",
+    "model": "veo_3_1_lite_low_priority",
+    "seconds": 8,
+    "aspect_ratio": "9:16",
+    "ref_image_path": ""
+  },
+  {
+    "job_id": "demo_02",
+    "clip_name": "DEMO-02",
+    "prompt": "9:16 vertical smooth gentle lateral glide along an ocean coastline at golden hour sunset, soft warm waves rolling onto the sand, crisp 4K film grain, no text, no watermark.",
+    "mode": "VIDEO_FRAMES",
+    "model": "veo_3_1_lite_low_priority",
+    "seconds": 8,
+    "aspect_ratio": "9:16",
+    "ref_image_path": ""
+  }
+]
