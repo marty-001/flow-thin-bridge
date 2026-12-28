@@ -22,6 +22,7 @@ import re
 import threading
 import time
 import urllib.request
+import uuid
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -30,6 +31,8 @@ from urllib.parse import parse_qs, unquote, urlparse
 
 HOST = "127.0.0.1"
 PORT = 8788
+MAX_WORKERS = 256
+WORKER_TTL_SEC = 300
 ALLOWED_IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".gif"}
 ALLOWED_VIDEO_HOST_SUFFIXES = (
     ".googleusercontent.com",
@@ -47,6 +50,7 @@ STATE: dict[str, Any] = {
     "workers": {},
     "out_dir": Path("./outputs"),
     "allowed_media": set(),
+    "port": PORT,
 }
 
 
@@ -64,6 +68,8 @@ def is_allowed_video_url(url: str) -> bool:
     try:
         u = urlparse(url)
         if u.scheme != "https" or not u.hostname:
+            return False
+        if u.username or u.password or u.port not in (None, 443):
             return False
         host = u.hostname.lower()
         return any(host == s or (s.startswith(".") and host.endswith(s)) for s in ALLOWED_VIDEO_HOST_SUFFIXES)
@@ -98,18 +104,43 @@ def save_mp4_atomic(target: Path, out_dir: Path, data: bytes) -> None:
     if len(data) < 50_000 or b"ftyp" not in data[:32]:
         raise ValueError(f"非法 MP4 数据 (len={len(data)})")
     resolved_root.mkdir(parents=True, exist_ok=True)
-    tmp = resolved_target.with_suffix(".tmp.mp4")
-    tmp.write_bytes(data)
-    tmp.replace(resolved_target)
+    tmp = resolved_root / f".{resolved_target.stem}.{uuid.uuid4().hex[:8]}.tmp.mp4"
+    try:
+        tmp.write_bytes(data)
+        tmp.replace(resolved_target)
+    finally:
+        if tmp.exists():
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+
+
+def prune_workers(workers: dict[str, Any], now: float) -> None:
+    expired = [wid for wid, w in workers.items() if now - w.get("last_seen", 0) > WORKER_TTL_SEC]
+    for wid in expired:
+        workers.pop(wid, None)
+    if len(workers) > MAX_WORKERS:
+        oldest = sorted(workers.items(), key=lambda kv: kv[1].get("last_seen", 0))
+        for wid, _ in oldest[: len(workers) - MAX_WORKERS]:
+            workers.pop(wid, None)
 
 
 def load_jobs(jobs_path: Path, out_dir: Path) -> tuple[list[dict[str, Any]], set[str]]:
     raw = json.loads(jobs_path.read_text(encoding="utf-8"))
     items = []
     allowed_media: set[str] = set()
+    seen_job_ids: set[str] = set()
+    seen_clips: set[str] = set()
     for idx, j in enumerate(raw, 1):
         jid = safe_clip_name(j.get("job_id") or f"shot_{idx:02d}", f"shot_{idx:02d}")
         clip = safe_clip_name(j.get("clip_name") or jid, jid)
+        if jid in seen_job_ids:
+            raise ValueError(f"存在重复 job_id: {jid}")
+        if clip in seen_clips:
+            raise ValueError(f"存在重复 clip_name: {clip}")
+        seen_job_ids.add(jid)
+        seen_clips.add(clip)
         save_path = (out_dir / f"{clip}.mp4").resolve()
         already = save_path.is_file() and save_path.stat().st_size > 50_000
 
@@ -152,13 +183,22 @@ class MinimalThinHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(raw)
 
+    def _is_valid_host(self) -> bool:
+        host = (self.headers.get("Host") or "").strip().lower()
+        port = STATE.get("port", PORT)
+        return host in {f"127.0.0.1:{port}", f"localhost:{port}", "127.0.0.1", "localhost"}
+
     def do_GET(self) -> None:
+        if not self._is_valid_host():
+            self._json({"ok": False, "error": "invalid host header"}, 403)
+            return
         parsed = urlparse(self.path)
         qs = parse_qs(parsed.query)
 
         if parsed.path == "/api/thin/status":
             with LOCK:
                 now = time.time()
+                prune_workers(STATE["workers"], now)
                 workers = [
                     {"worker_id": wid, **w}
                     for wid, w in STATE["workers"].items()
@@ -205,13 +245,15 @@ class MinimalThinHandler(BaseHTTPRequestHandler):
             exhausted = (qs.get("quota_exhausted") or ["0"])[0] == "1"
 
             with LOCK:
+                now = time.time()
+                prune_workers(STATE["workers"], now)
                 STATE["workers"][wid] = {
                     "account": acct,
                     "credits": credits,
                     "credits_text": credits_text,
                     "ext_version": ext_ver,
                     "quota_exhausted": exhausted,
-                    "last_seen": time.time(),
+                    "last_seen": now,
                 }
                 if exhausted:
                     self._json({"ok": True, "has_job": False, "paused": True, "paused_reason": "账号额度不足"})
@@ -229,6 +271,9 @@ class MinimalThinHandler(BaseHTTPRequestHandler):
         self._json({"ok": False, "error": f"unknown route {parsed.path}"}, 404)
 
     def do_POST(self) -> None:
+        if not self._is_valid_host():
+            self._json({"ok": False, "error": "invalid host header"}, 403)
+            return
         parsed = urlparse(self.path)
         try:
             length = int(self.headers.get("Content-Length") or 0)
@@ -251,6 +296,10 @@ class MinimalThinHandler(BaseHTTPRequestHandler):
             status = str(body.get("status") or "")
             jid = str(body.get("job_id") or "")
 
+            target_path: Path | None = None
+            out_dir: Path | None = None
+            clip_name = ""
+
             with LOCK:
                 if wid and wid in STATE["workers"]:
                     if body.get("credits") is not None:
@@ -265,38 +314,63 @@ class MinimalThinHandler(BaseHTTPRequestHandler):
                     return
 
                 it = next((x for x in STATE["items"] if x["job_id"] == jid), None)
-                if not it:
+                if not it or it["status"] == "completed":
                     self._json({"ok": True})
                     return
 
                 if status == "submitted":
                     it["status"] = "submitted"
                     print(f"[{now_str()}] ⏳ 生成中: {it['clip_name']}", flush=True)
-                elif status == "failed":
+                    self._json({"ok": True})
+                    return
+                if status == "failed":
+                    if it["status"] == "submitting" and it["worker_id"] and wid and it["worker_id"] != wid:
+                        self._json({"ok": True})
+                        return
                     it["status"] = "failed"
                     it["error"] = str(body.get("error") or "unknown error")
                     print(f"[{now_str()}] ❌ 失败: {it['clip_name']} -> {it['error']}", flush=True)
-                elif status == "completed":
-                    target = Path(it["save_path"])
-                    try:
-                        b64 = str(body.get("video_b64") or "")
-                        vurl = str(body.get("video_url") or "")
-                        if b64:
-                            if "," in b64[:80]:
-                                b64 = b64.split(",", 1)[1]
-                            raw = base64.b64decode(b64)
-                            save_mp4_atomic(target, STATE["out_dir"], raw)
-                        elif vurl:
-                            save_mp4_atomic(target, STATE["out_dir"], download_google_video_bytes(vurl))
-                        else:
-                            raise ValueError("未收到 video_b64 或 video_url")
-                        it["status"] = "completed"
-                        mb = target.stat().st_size / 1048576
-                        print(f"[{now_str()}] ✅ 已落盘: {target.name} ({mb:.2f} MB)", flush=True)
-                    except Exception as exc:
+                    self._json({"ok": True})
+                    return
+                if status == "completed":
+                    # 先在锁外执行 base64 解码 / 网络下载 / 原子落盘，避免慢下载阻塞其他节点
+                    target_path = Path(it["save_path"])
+                    out_dir = STATE["out_dir"]
+                    clip_name = it["clip_name"]
+                else:
+                    self._json({"ok": True})
+                    return
+
+            # 锁外下载与落盘
+            save_err = ""
+            saved_mb = 0.0
+            try:
+                b64 = str(body.get("video_b64") or "")
+                vurl = str(body.get("video_url") or "")
+                if b64:
+                    if "," in b64[:80]:
+                        b64 = b64.split(",", 1)[1]
+                    raw = base64.b64decode(b64, validate=True)
+                    save_mp4_atomic(target_path, out_dir, raw)
+                elif vurl:
+                    save_mp4_atomic(target_path, out_dir, download_google_video_bytes(vurl))
+                else:
+                    raise ValueError("未收到 video_b64 或 video_url")
+                saved_mb = target_path.stat().st_size / 1048576
+            except Exception as exc:
+                save_err = f"落盘失败: {exc}"
+
+            with LOCK:
+                it = next((x for x in STATE["items"] if x["job_id"] == jid), None)
+                if it and it["status"] != "completed":
+                    if save_err:
                         it["status"] = "failed"
-                        it["error"] = f"落盘失败: {exc}"
-                        print(f"[{now_str()}] ⚠️ 落盘失败 {it['clip_name']}: {exc}", flush=True)
+                        it["error"] = save_err
+                        print(f"[{now_str()}] ⚠️ 落盘失败 {clip_name}: {save_err}", flush=True)
+                    else:
+                        it["status"] = "completed"
+                        it["error"] = ""
+                        print(f"[{now_str()}] ✅ 已落盘: {target_path.name} ({saved_mb:.2f} MB)", flush=True)
             self._json({"ok": True})
             return
 
@@ -316,6 +390,7 @@ def main() -> None:
     STATE["out_dir"] = out_dir
     STATE["items"] = items
     STATE["allowed_media"] = allowed_media
+    STATE["port"] = args.port
 
     print(f"[{now_str()}] 🟢 极简本地后台已启动: http://{HOST}:{args.port} (安全白名单图片: {len(allowed_media)})", flush=True)
     print(f"[{now_str()}] 📋 已载入 {len(STATE['items'])} 条任务，成片输出目录: {out_dir}", flush=True)
