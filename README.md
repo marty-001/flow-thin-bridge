@@ -1,5 +1,5 @@
 <div align="center">
-  <img src="icons/thin_butterfly_logo.svg" alt="Flow 极薄桥接插件" width="136" height="136" />
+  <img src="icons/thin_butterfly_orig_anim.png" alt="Flow 极薄桥接插件" width="136" height="136" />
   <h1>Flow 极薄桥接插件（Flow Thin Bridge）</h1>
   <p><b>面向 Google Flow 与 Google Vids 的轻量级批量自动化桥接插件</b></p>
   <p>
