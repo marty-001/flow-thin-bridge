@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Flow 极薄桥接插件",
-  "version": "1.2.48",
+  "version": "1.2.72",
   "description": "零状态极薄插件：仅负责从本地控制台领单并在 Google Flow / Google Vids 提交生成，结果直接回传后端静默下载（含多浏览器防睡眠保活）。",
   "icons": {
     "16": "icons/icon16.png",
@@ -26,9 +26,7 @@
     "http://127.0.0.1:8788/*",
     "https://flow.google.com/*",
     "https://labs.google/*",
-    "https://docs.google.com/*",
-    "https://*.googleusercontent.com/*",
-    "https://*.googlevideo.com/*"
+    "https://docs.google.com/videos/*"
   ],
   "background": {
     "service_worker": "background.js"
@@ -39,7 +37,7 @@
         "https://flow.google.com/*",
         "https://labs.google/*",
         "https://*.labs.google/*",
-        "*://docs.google.com/videos/*"
+        "https://docs.google.com/videos/*"
       ],
       "js": ["page_bridge.js"],
       "run_at": "document_start",
@@ -50,7 +48,7 @@
         "https://flow.google.com/*",
         "https://labs.google/*",
         "https://*.labs.google/*",
-        "*://docs.google.com/videos/*"
+        "https://docs.google.com/videos/*"
       ],
       "js": ["content.js"],
       "run_at": "document_idle"

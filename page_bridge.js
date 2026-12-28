@@ -375,11 +375,20 @@
     if (speakM && speakM[1].trim().length >= 8) {
       return normMatchText(speakM[1]).slice(0, 48);
     }
+    const syncM = p.match(/accurate lip synchronization:\s*["“«]?([^"”»\n]+)["”»]?/i);
+    if (syncM && syncM[1].trim().length >= 8) {
+      return normMatchText(syncM[1]).slice(0, 48);
+    }
+    const dialM = p.match(/DIALOGUE AND TIMING:?\s*([\s\S]{15,240})/i);
+    if (dialM && dialM[1].trim().length >= 12) {
+      const q = dialM[1].match(/["“«]([^"”»]{8,})["”»]/);
+      return normMatchText(q ? q[1] : dialM[1]).slice(0, 48);
+    }
     const subjM = p.match(/subject_definitions:\s*([\s\S]{15,140})/i);
     if (subjM) return normMatchText(subjM[1]).slice(-48);
-    const perfM = p.match(/PERFORMANCE:\s*([\s\S]{25,130})/i);
+    const perfM = p.match(/PERFORMANCE:?\s*([\s\S]{25,130})/i);
     if (perfM) return normMatchText(perfM[1]).slice(-48);
-    const m = p.match(/SUBJECT\s*&\s*ACTION:\s*([\s\S]{15,80})/i) || p.match(/VISUALS\s*&\s*CAMERA:\s*([\s\S]{15,80})/i) || p.match(/CAMERA\s*AND\s*STAGING:\s*([\s\S]{30,180})/i);
+    const m = p.match(/SUBJECT\s*&\s*ACTION:\s*([\s\S]{15,80})/i) || p.match(/VISUALS\s*&\s*CAMERA:\s*([\s\S]{15,80})/i) || p.match(/CAMERA\s*AND\s*STAGING:?\s*([\s\S]{30,180})/i);
     if (m) return normMatchText(m[1]).slice(-48);
     return normMatchText(p.slice(-70)).slice(0, 48);
   }
@@ -608,9 +617,39 @@
     return null;
   }
 
+  function isSameOriginBatchUrl(rawUrl) {
+    try {
+      const u = new URL(rawUrl, location.origin);
+      return u.origin === location.origin && u.pathname.includes("batchexecute");
+    } catch (_e) {
+      return false;
+    }
+  }
+
+  function isAllowedGoogleMediaUrl(rawUrl) {
+    try {
+      const u = new URL(rawUrl);
+      if (u.protocol !== "https:") return false;
+      const h = u.hostname.toLowerCase();
+      return (
+        h === "googleusercontent.com" || h.endsWith(".googleusercontent.com") ||
+        h === "googlevideo.com" || h.endsWith(".googlevideo.com") ||
+        h === "google.com" || h.endsWith(".google.com") ||
+        h === "gstatic.com" || h.endsWith(".gstatic.com") ||
+        h === "labs.google" || h.endsWith(".labs.google")
+      );
+    } catch (_e) {
+      return false;
+    }
+  }
+
   function queryRpcAs29s(mediaId) {
     return new Promise((resolve) => {
       try {
+        if (!isSameOriginBatchUrl(lastBatchUrl)) {
+          resolve();
+          return;
+        }
         const u = new URL(lastBatchUrl, location.origin);
         u.searchParams.set("rpcids", "as29s");
         const xhr = new XMLHttpRequest();
@@ -749,7 +788,7 @@
         const params = new URLSearchParams(body);
         const freq = params.get("f.req");
         const atToken = params.get("at");
-        if (this._thinUrl && this._thinUrl.includes("batchexecute") && atToken) {
+        if (this._thinUrl && isSameOriginBatchUrl(this._thinUrl) && atToken) {
           lastBatchUrl = this._thinUrl;
           lastBatchAt = atToken;
         }
@@ -902,13 +941,51 @@
     return "";
   }
 
+  const CREDIT_EXCLUDE_RE =
+    /will\s+use|will\s+cost|per\s+video|per\s+image|cost\s+per|consumir|消耗|花[费費]|需[要]?用|每次|사용합니다|필요|потребу|이\s*작업|を消費|verbraucht|utilisera/i;
+  const CREDIT_KEYWORD_RE =
+    /(?:ai\s*credits?|credits?|points?|cr[eé]ditos?|cr[eé]dits?|crediti|puntos?|pontos?|点数|點數|积分|積分|크레딧|포인트|クレジット|ポイント|guthaben|kredyt|środk|punkt[e]?|tegoed|кредит|балл|kredi|t[íi]n\s*d[ụu]ng)/i;
+
   function parseCreditNumberMain(str) {
     if (!str) return null;
-    const clean = String(str).replace(/,/g, "");
-    const m = clean.match(/(\d+)/);
+    const raw = String(str).replace(/\u00a0/g, " ").trim();
+    if (!raw || raw.includes("@") || raw.length > 80) return null;
+    if (CREDIT_EXCLUDE_RE.test(raw)) return null;
+    // 剔除日期、时间、版本号、百分比，防止误抓
+    const scrubbed = raw
+      .replace(/\b\d{1,2}:\d{2}(?::\d{2})?\b/g, " ")
+      .replace(/\b20\d{2}[-/.]\d{1,2}[-/.]\d{1,2}\b/g, " ")
+      .replace(/\b\d+(?:\.\d+)?%/g, " ")
+      .replace(/\bv\d+(?:\.\d+)*\b/gi, " ")
+      .replace(/,/g, "");
+    const m = scrubbed.match(/^\s*(\d{1,6})\s*$/);
     if (!m) return null;
     const n = parseInt(m[1], 10);
-    return !isNaN(n) && n >= 0 && n < 1000000 ? n : null;
+    return !isNaN(n) && n >= 0 && n <= 200000 ? n : null;
+  }
+
+  function extractCreditWithKeywordMain(str) {
+    if (!str) return null;
+    const raw = String(str).replace(/\u00a0/g, " ").replace(/\s+/g, " ").trim();
+    if (!raw || raw.includes("@") || raw.length > 160) return null;
+    if (CREDIT_EXCLUDE_RE.test(raw)) return null;
+    if (!CREDIT_KEYWORD_RE.test(raw)) return null;
+    const scrubbed = raw
+      .replace(/\b\d{1,2}:\d{2}(?::\d{2})?\b/g, " ")
+      .replace(/\b20\d{2}[-/.]\d{1,2}[-/.]\d{1,2}\b/g, " ")
+      .replace(/\b\d+(?:\.\d+)?%/g, " ")
+      .replace(/\bv\d+(?:\.\d+)*\b/gi, " ")
+      .replace(/,/g, "");
+    // 优先匹配紧贴积分关键词的数字（支持 "50 个 Google Flow 点数" / "380 點 Google Flow 點數" / "127 Google Flow credits" / "Google Flow 크레딧 324개"）
+    const kw =
+      "(?:ai\\s*credits?|credits?|points?|cr[eé]ditos?|cr[eé]dits?|crediti|puntos?|pontos?|点数|點數|积分|積分|크레딧|포인트|クレジット|ポイント|guthaben|kredyt|środk|punkt[e]?|tegoed|кредит|балл|kredi|t[íi]n\\s*d[ụu]ng)";
+    let m =
+      scrubbed.match(new RegExp(`(\\d{1,6})\\s*(?:个|個|点|點|개|件)?\\s*(?:google\\s+)?(?:flow\\s+)?(?:ai\\s+)?${kw}`, "i")) ||
+      scrubbed.match(new RegExp(`(\\d{1,6})\\s*${kw}`, "i")) ||
+      scrubbed.match(new RegExp(`${kw}\\s*[:：\\-]?\\s*(\\d{1,6})`, "i"));
+    if (!m) return null;
+    const n = parseInt(m[1], 10);
+    return !isNaN(n) && n >= 0 && n <= 200000 ? n : null;
   }
 
   function readVidsSecondsFromDomMain() {
@@ -935,54 +1012,54 @@
     try {
       const span = document.querySelector("span.credits-count, [class*='credits-count'], [class*='credit-count'], [data-testid*='credit' i]");
       if (span) {
-        const n = parseCreditNumberMain(span.textContent);
-        if (n !== null) return { credits: n, creditsText: (span.textContent || "").trim() };
+        const txt = (span.textContent || "").trim();
+        const n = parseCreditNumberMain(txt) ?? extractCreditWithKeywordMain(txt);
+        if (n !== null) return { credits: n, creditsText: txt };
       }
       const link = document.querySelector("a.credits-link, a[href*='flow_ai_credits_page'], a[href*='credits']");
       if (link) {
-        const n = parseCreditNumberMain(link.textContent);
-        if (n !== null) return { credits: n, creditsText: (link.textContent || "").trim() };
+        const txt = (link.textContent || "").trim();
+        const n = parseCreditNumberMain(txt) ?? extractCreditWithKeywordMain(txt);
+        if (n !== null) return { credits: n, creditsText: txt };
       }
+      // 仅在账号面板 / 弹窗 / 菜单内扫描紧贴积分语义词的数字，绝不扫描 header/nav 或猜测无关键词行
       const containers = document.querySelectorAll(
-        "flow-account-panel, .flow-account-panel-overlay, .cdk-overlay-pane, [role='menu'], [role='dialog'], [role='tooltip'], mat-menu-panel, .mat-mdc-menu-panel, [class*='account-panel'], [class*='credits'], header, nav"
+        "flow-account-panel, .flow-account-panel-overlay, .cdk-overlay-pane, [role='menu'], [role='dialog'], [role='tooltip'], mat-menu-panel, .mat-mdc-menu-panel, [class*='account-panel']"
       );
       for (const panel of containers) {
         for (const el of panel.querySelectorAll("span, div, a, p, button")) {
-          if (el.children.length > 6) continue;
+          if (el.children.length > 4) continue;
           const t = (el.textContent || "").trim();
           if (!t || t.length > 100) continue;
-          if (/will\s+use|will\s+cost|consumir|消耗|花[费費]|需[要]?用|사용합니다|потребу|이\s*작업|を消費|verbraucht|utilisera/i.test(t)) continue;
-          if (
-            t.includes("点数") ||
-            t.includes("點數") ||
-            t.includes("积分") ||
-            t.includes("積分") ||
-            /credits?|points?|ai\s*credits?|cr[eé]ditos?|cr[eé]dits?|crediti|puntos?|pontos?|크레딧|포인트|クレジット|ポイント|guthaben|kredyt|środk|punkt|tegoed|кредит|балл|kredi|t[íi]n\s*d[ụu]ng|google\s*flow/i.test(t) ||
-            /\b[\d,]+\s*點\b/.test(t)
-          ) {
-            let n = parseCreditNumberMain(t);
-            if (n !== null) return { credits: n, creditsText: t };
-            if (el.parentElement) {
-              const pt = (el.parentElement.textContent || "").trim();
-              if (pt.length <= 120) {
-                n = parseCreditNumberMain(pt);
-                if (n !== null) return { credits: n, creditsText: pt.slice(0, 60) };
-              }
+          const n = extractCreditWithKeywordMain(t);
+          if (n !== null) return { credits: n, creditsText: t };
+          if (el.parentElement) {
+            const pt = (el.parentElement.textContent || "").trim();
+            if (pt.length <= 100 && CREDIT_KEYWORD_RE.test(t)) {
+              const pn = extractCreditWithKeywordMain(pt);
+              if (pn !== null) return { credits: pn, creditsText: pt.slice(0, 60) };
             }
           }
         }
-      }
-      // 终极兜底：若账号面板已展开，尝试扫描面板纯文本中的 "<数字> ... Flow / AI" 或独立行数字
-      const openPanel = document.querySelector("flow-account-panel, .flow-account-panel-overlay, .cdk-overlay-pane [role='menu'], .cdk-overlay-pane [role='dialog']");
-      if (openPanel) {
-        const raw = (openPanel.innerText || "").replace(/\u00a0/g, " ");
-        const lines = raw.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
-        for (const ln of lines) {
-          if (ln.length > 80 || ln.includes("@")) continue;
-          if (/will\s+use|will\s+cost|消耗|花费/i.test(ln)) continue;
-          if (/^\d{1,5}\s+\S/.test(ln) && !/^\d{4}\b/.test(ln) && !/\d{1,2}:\d{2}/.test(ln)) {
-            const n = parseCreditNumberMain(ln);
-            if (n !== null && n <= 100000) return { credits: n, creditsText: ln.slice(0, 60) };
+        // [v1.2.72] 兜底扫描整个面板 innerText（先剔除邮箱，不限 100 字符），彻底修复 "50 个 Google Flow 点数" 因父容器混入邮箱或超长而漏读
+        const panelClean = (panel.innerText || "")
+          .replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, " ")
+          .replace(/\b\d{1,2}:\d{2}(?::\d{2})?\b/g, " ")
+          .replace(/\b20\d{2}[-/.]\d{1,2}[-/.]\d{1,2}\b/g, " ")
+          .replace(/,/g, "")
+          .replace(/\s+/g, " ")
+          .trim();
+        if (panelClean && !CREDIT_EXCLUDE_RE.test(panelClean)) {
+          const kwFull =
+            "(?:ai\\s*credits?|credits?|points?|cr[eé]ditos?|cr[eé]dits?|crediti|puntos?|pontos?|点数|點數|积分|積分|크레딧|포인트|クレジット|ポイント|guthaben|kredyt|środk|punkt[e]?|tegoed|кредит|балл|kredi|t[íi]n\\s*d[ụu]ng)";
+          const pm = panelClean.match(
+            new RegExp(`(\\d{1,6})\\s*(?:个|個|点|點|개|件)?\\s*(?:google\\s+)?(?:flow\\s+)?(?:ai\\s+)?${kwFull}`, "i")
+          );
+          if (pm) {
+            const pn = parseInt(pm[1], 10);
+            if (!isNaN(pn) && pn >= 0 && pn <= 200000) {
+              return { credits: pn, creditsText: pm[0].slice(0, 60) };
+            }
           }
         }
       }
@@ -1020,6 +1097,14 @@
       const em = readEmailCheapMain();
       const vres = readVidsSecondsFromDomMain();
       return { credits: vres.credits, email: em, creditsText: vres.creditsText };
+    }
+    // [v1.2.72] 只要面板已打开，跳过 3s 缓存直接重读真实 DOM 数字
+    const panelAlreadyOpen = readPointsFromDomMain();
+    if (panelAlreadyOpen && panelAlreadyOpen.credits !== null && panelAlreadyOpen.credits !== undefined) {
+      _cachedCreditsMain = panelAlreadyOpen.credits;
+      _cachedCreditsTextMain = panelAlreadyOpen.creditsText || "";
+      _lastCreditsProbeAt = Date.now();
+      return { credits: _cachedCreditsMain, email: _cachedEmailMain || readEmailCheapMain(), creditsText: _cachedCreditsTextMain };
     }
     if (!force && Date.now() - _lastCreditsProbeAt < 3000 && _cachedCreditsMain !== null) {
       return { credits: _cachedCreditsMain, email: _cachedEmailMain || readEmailCheapMain(), creditsText: _cachedCreditsTextMain || "" };
@@ -1115,9 +1200,13 @@
         if (res && res.credits !== null && res.credits !== undefined) {
           _cachedCreditsMain = res.credits;
           _cachedCreditsTextMain = res.creditsText || "";
+          _lastCreditsProbeAt = Date.now();
+        } else if (Date.now() - _lastCreditsProbeAt > 90000) {
+          // 超过 90 秒仍未读到真实 DOM 积分时，诚实清空旧缓存，绝不拿过期假值冒充实时余额
+          _cachedCreditsMain = null;
+          _cachedCreditsTextMain = "";
         }
         if (!email) email = readEmailCheapMain();
-        _lastCreditsProbeAt = Date.now();
         return {
           credits: _cachedCreditsMain,
           email: _cachedEmailMain || email || "",
@@ -1454,13 +1543,7 @@
       vidsClick(clearBtn);
       await vidsDelay(450);
     }
-    for (let rmTry = 0; rmTry < 5; rmTry++) {
-      const rmBtn = document.querySelector('button.removeInputButtonButton, .removeInputButtonContainer button, button[aria-label="移除图片"], button[aria-label="移除圖片"], button[aria-label*="이미지 삭제"], button[aria-label*="이미지 제거"], button[aria-label*="삭제"], button[aria-label*="제거"], button[aria-label*="Remove" i], button[aria-label*="Eliminar" i], button[aria-label*="Usuń" i]');
-      if (!rmBtn || rmBtn.offsetParent === null) break;
-      vidsClick(rmBtn);
-      for (let w = 0; w < 8 && hasVidsPreview(); w++) await vidsDelay(200);
-      if (!hasVidsPreview()) break;
-    }
+    await clearVidsPreview();
     const editor = document.querySelector("div.promptTextAreaPromptRichTextInputInternal[contenteditable='true'], [jsname='ZeIRi'][role='textbox']");
     if (editor && (editor.textContent || "").trim().length > 0) {
       try {
@@ -1599,9 +1682,24 @@
     }
   }
 
+  function getVidsPreviewEl() {
+    const sel = "img.inputPreviewItemPreview, .inputPreviewItemPreviewContainer img";
+    const candidates = Array.from(document.querySelectorAll(sel));
+    for (const img of candidates) {
+      if (img.offsetParent === null) continue;
+      // 排除历史生成卡片里的 prompt 缩略图（generationPromptViewThumbnail），它不是输入框里的待上传参考图
+      if (img.closest("[class*='generationPromptView'], [class*='GenerationPromptView'], [class*='generationHistory'], [class*='GenerationHistory']")) {
+        continue;
+      }
+      const r = img.getBoundingClientRect();
+      if (r.width >= 20 && r.height >= 20) return img;
+    }
+    return null;
+  }
+
   function getVidsPreviewSrc() {
-    const img = document.querySelector("img.inputPreviewItemPreview, .inputPreviewItemPreviewContainer img");
-    if (!img || img.offsetParent === null) return "";
+    const img = getVidsPreviewEl();
+    if (!img) return "";
     const s = (img.getAttribute("src") || img.src || "").trim();
     return s.length > 10 ? s : "";
   }
@@ -1610,20 +1708,75 @@
     return getVidsPreviewSrc().length > 10;
   }
 
+  function triggerVidsHover(el) {
+    if (!el) return;
+    try {
+      for (const t of ["pointerover", "pointerenter", "mouseover", "mouseenter"]) {
+        el.dispatchEvent(new MouseEvent(t, { bubbles: true, cancelable: true }));
+      }
+    } catch (_) {}
+  }
+
+  function findVidsRemoveBtn(img) {
+    const rmSel = 'button.removeInputButtonButton, .removeInputButtonContainer button, button[aria-label="移除图片"], button[aria-label="移除圖片"], button[aria-label*="移除"], button[aria-label*="刪除"], button[aria-label*="删除"], button[aria-label*="이미지 삭제"], button[aria-label*="이미지 제거"], button[aria-label*="삭제"], button[aria-label*="제거"], button[aria-label*="Remove" i], button[aria-label*="Delete" i], button[aria-label*="Close" i], button[aria-label*="Eliminar" i], button[aria-label*="Usuń" i]';
+    const box = img
+      ? (img.closest(".inputPreviewItemPreviewContainer, [class*='inputPreview'], [class*='InputPreview'], [class*='previewItem']") || img.parentElement)
+      : null;
+    if (box) {
+      const btnInBox = box.querySelector(rmSel);
+      if (btnInBox && !btnInBox.disabled) return btnInBox;
+      const anyBtns = Array.from(box.querySelectorAll("button")).filter((b) => !b.disabled);
+      if (anyBtns.length === 1) return anyBtns[0];
+    }
+    const g = document.querySelector(rmSel);
+    return g && !g.disabled ? g : null;
+  }
+
+  async function clearVidsPreview() {
+    for (let rmTry = 0; rmTry < 6 && hasVidsPreview(); rmTry++) {
+      const img = getVidsPreviewEl();
+      if (img) {
+        triggerVidsHover(img);
+        triggerVidsHover(img.parentElement);
+        if (img.parentElement && img.parentElement.parentElement) {
+          triggerVidsHover(img.parentElement.parentElement);
+        }
+        await vidsDelay(120);
+      }
+      const rmBtn = findVidsRemoveBtn(img);
+      if (rmBtn) {
+        vidsClick(rmBtn);
+        for (let w = 0; w < 8 && hasVidsPreview(); w++) await vidsDelay(200);
+        if (!hasVidsPreview()) return true;
+      }
+      if (rmTry === 2 && hasVidsPreview()) {
+        const clearRe = /(清除|清空|지우기|초기화|Clear)/i;
+        const clearBtn = document.querySelector("button.promptTextAreaMenuBarClearLabel") ||
+          Array.from(document.querySelectorAll(".promptTextAreaMenuBarRightActions button, .promptTextAreaMenuBarV2Container button"))
+            .find((b) => clearRe.test((b.textContent || "").trim()) || clearRe.test(b.getAttribute("data-tooltip") || "") || clearRe.test(b.getAttribute("aria-label") || ""));
+        if (clearBtn && !clearBtn.disabled && clearBtn.getAttribute("aria-disabled") !== "true") {
+          vidsClick(clearBtn);
+          for (let w = 0; w < 8 && hasVidsPreview(); w++) await vidsDelay(220);
+          if (!hasVidsPreview()) return true;
+        }
+      }
+      await vidsDelay(180);
+    }
+    return !hasVidsPreview();
+  }
+
   async function uploadVidsImage(job) {
     if (!job.ref_image_b64) return true;
     await ensureVidsPromptBoxExpanded();
-    // [v1.2.46] 严防串图门禁：贴新图前强制清空残留旧预览图并记录旧 src，绝不把上一镜残留预览误判为新图已上传！
+    // [v1.2.46+] 严防串图门禁：贴新图前强制清空残留旧预览图并记录旧 src，绝不把上一镜残留预览误判为新图已上传！
     if (hasVidsPreview()) {
-      for (let rmTry = 0; rmTry < 5 && hasVidsPreview(); rmTry++) {
-        const rmBtn = document.querySelector('button.removeInputButtonButton, .removeInputButtonContainer button, button[aria-label="移除图片"], button[aria-label="移除圖片"], button[aria-label*="이미지 삭제"], button[aria-label*="이미지 제거"], button[aria-label*="삭제"], button[aria-label*="제거"], button[aria-label*="Remove" i], button[aria-label*="Eliminar" i], button[aria-label*="Usuń" i]');
-        if (rmBtn && rmBtn.offsetParent !== null) vidsClick(rmBtn);
-        for (let w = 0; w < 8 && hasVidsPreview(); w++) await vidsDelay(200);
-      }
+      await clearVidsPreview();
     }
     const prevSrc = getVidsPreviewSrc();
     if (prevSrc) {
-      throw new Error("Google Vids 旧参考图预览未能清除，已中止上传防串图");
+      const imgNow = getVidsPreviewEl();
+      const boxCls = imgNow && imgNow.parentElement ? (imgNow.parentElement.className || "").toString().slice(0, 60) : "";
+      throw new Error(`Google Vids 旧参考图预览未能清除(${boxCls || "no-box"})，已中止上传防串图`);
     }
     const bin = atob(job.ref_image_b64);
     const arr = new Uint8Array(bin.length);
@@ -1720,19 +1873,29 @@
     try {
       let b64 = "";
       try {
-        const resp = await fetch(videoUrl, { credentials: "include" });
-        if (resp.ok) {
-          const blob = await resp.blob();
-          b64 = await new Promise((resolve) => {
-            const rd = new FileReader();
-            rd.onloadend = () => {
-              const s = String(rd.result || "");
-              const idx = s.indexOf(",");
-              resolve(idx >= 0 ? s.slice(idx + 1) : "");
-            };
-            rd.onerror = () => resolve("");
-            rd.readAsDataURL(blob);
-          });
+        const MAX_VIDS_VIDEO_BYTES = 100 * 1024 * 1024;
+        if (isAllowedGoogleMediaUrl(videoUrl)) {
+          const resp = await fetch(videoUrl, { credentials: "include" });
+          if (resp.ok) {
+            const ct = (resp.headers.get("content-type") || "").split(";")[0].trim().toLowerCase();
+            const contentLen = Number(resp.headers.get("content-length") || 0);
+            const isVideoCt = !ct || ct.startsWith("video/") || ct === "application/octet-stream";
+            if (isVideoCt && !(contentLen > 0 && contentLen > MAX_VIDS_VIDEO_BYTES)) {
+              const blob = await resp.blob();
+              if (blob.size <= MAX_VIDS_VIDEO_BYTES) {
+                b64 = await new Promise((resolve) => {
+                  const rd = new FileReader();
+                  rd.onloadend = () => {
+                    const s = String(rd.result || "");
+                    const idx = s.indexOf(",");
+                    resolve(idx >= 0 ? s.slice(idx + 1) : "");
+                  };
+                  rd.onerror = () => resolve("");
+                  rd.readAsDataURL(blob);
+                });
+              }
+            }
+          }
         }
       } catch (_e) {}
       report(jobId, "completed", "", { video_url: videoUrl, video_b64: b64 });
@@ -1884,23 +2047,15 @@
         return null;
       };
 
-      // 0. 极速前置积分门禁：在清空、传图、写提示词之前，先检查当前浏览器是否还有积分
+      // 0. 极速前置零余额门禁（v1.2.71）：
+      // 切秒数之前，Flow 页面可能仍停留在上一单的 10s(30分) 默认配置，导致 26 分账号在按钮/gi.j3 上显示“点数不足”。
+      // 因此切秒数前仅拦截“彻底 0 积分/额度归零”的明确信号，绝不误杀还有 14~29 分、能跑 4s/6s/7s/8s 的有分账号！
       const checkCreditsExhaustedEarly = () => {
-        // 1) 检查 gi 内部状态/错误信息
-        try {
-          if (typeof gi.j3 === "function") {
-            const j3Txt = String(gi.j3() || "");
-            if (/积分不足|積分不足|点数不足|點數不足|credits|quota|insufficient/i.test(j3Txt)) {
-              return j3Txt.slice(0, 80);
-            }
-          }
-        } catch (_e) {}
-        // 2) 检查页面横幅/弹窗/积分徽标（含 0 credits / 0 积分 / 无余额提示）
-        const nodes = document.querySelectorAll('[role="alert"], .cdk-overlay-pane, snack-bar-container, simple-snack-bar, mat-snack-bar-container, [class*="credit"], [class*="quota"], header button, header a, flow-prompt-box button');
+        const nodes = document.querySelectorAll('[role="alert"], [role="dialog"], snack-bar-container, simple-snack-bar, mat-snack-bar-container');
         for (const n of nodes) {
           const txt = (n.innerText || n.getAttribute("aria-label") || "").trim();
           if (!txt) continue;
-          if (/out of credits|run out of|not enough credits|insufficient credits|no credits|\b0\s*credits\b|0\s*积分|0\s*積分|0\s*点数|0\s*點數|积分不足|積分不足|余额不足|餘額不足|额度不足|額度不足|点数不足|點數不足|没有剩余|沒有剩餘/i.test(txt)) {
+          if (/out of credits|run out of|\bno credits\b|\b0\s*credits\b|0\s*积分|0\s*積分|0\s*点数|0\s*點數|没有剩余|沒有剩餘|已用完|已耗尽/i.test(txt)) {
             return txt.slice(0, 80);
           }
         }
@@ -1962,7 +2117,9 @@
           if (b.closest("aside, nav, header, [role='navigation'], [class*='sidebar'], [class*='rail'], [class*='left-nav'], [class*='drawer'], [class*='tool']")) return false;
           const r = b.getBoundingClientRect ? b.getBoundingClientRect() : null;
           if (r && (r.width === 0 || r.height === 0)) return false;
-          if (r && r.left < 110 && r.top < vhSafe * 0.72) return false;
+          // [v1.2.50] 长提示词撑高输入框会把左上角[开始]/[⇄]顶到 top<72%：容器本身在 prompt-box 内绝不误杀
+          const inPromptBox = !isDocRoot || Boolean(b.closest("flow-prompt-box"));
+          if (!inPromptBox && r && r.left < 110 && r.top < vhSafe * 0.72) return false;
           if (isDocRoot && r && r.top < vhSafe * 0.58) return false;
           return true;
         });
@@ -2325,7 +2482,7 @@
         const saveUploadCache = () => {
           try { sessionStorage.setItem(_uploadCacheStorageKey, JSON.stringify(window.__thinUploadedByName)); } catch (_e) {}
         };
-        const ensureCollectionImage = async (imgName, imgHash, imgB64, imgMime) => {
+        const ensureCollectionImage = async (imgName, imgHash, imgB64, imgMime, forceUpload = false) => {
           const targetBase = stripExt(imgName);
           const targetFull = normFull(imgName);
           const targetNoIdx = normNoIdx(imgName);
@@ -2355,18 +2512,32 @@
             }
             return null;
           };
-          const isImgReady = (m) => Boolean(m && m.id && !String(m.id).startsWith("temp"));
+          const getImgFailCode = (m) => {
+            if (!m || typeof m !== "object") return "";
+            const od = String(m.yc?.od || (Array.isArray(m.history) && m.history[0]?.od) || m.status || "").toLowerCase();
+            const qf = String(m.yc?.Qf || (Array.isArray(m.history) && m.history[0]?.Qf) || m.error || "");
+            if (od === "failed" || /PUBLIC_ERROR_|PROMINENT_PEOPLE|POLICY_VIOLATION/i.test(qf)) {
+              return qf || "UPLOAD_FAILED";
+            }
+            return "";
+          };
+          const isImgReady = (m) => {
+            if (!m || !m.id || String(m.id).startsWith("temp")) return false;
+            if (getImgFailCode(m)) return false;
+            // [v1.2.69] 若存在新版 yc 元数据对象，必须等 yc.Is===true 或拿到 yc.Cc 图片 URL 才算真正上传成功，杜绝半途把 pending/即将 failed 的死图塞进输入框！
+            if (m.yc && typeof m.yc === "object") {
+              if (!m.yc.Cc && m.yc.Is !== true) return false;
+            }
+            return true;
+          };
           const safeImgName = (imgMime === "image/jpeg" && /\.(png|webp)$/i.test(imgName || ""))
             ? String(imgName).replace(/\.(png|webp)$/i, ".jpg")
             : imgName;
           const uploadFileName = imgHash ? `vf_${imgHash}_${safeImgName}` : safeImgName;
           const uploadCacheKey = `${imgHash || "nohash"}:${imgName}`;
           const findInCollection = () => {
-            const cachedId = window.__thinUploadedByName[uploadCacheKey];
-            if (cachedId) {
-              const cachedHit = getAllImageItems().find((m) => m.id === cachedId && isImgReady(m));
-              if (cachedHit) return cachedHit;
-            }
+            // [v1.2.58 修复] 优先从 getAllImageItems() 列表头部(最新上传、排在选图浮层最顶部的副本)按精确哈希匹配，
+            // 避免旧缓存 __thinUploadedByName 锁死在早先被顶到列表底部的老 UUID 上导致浮层前 7 张永远撞不上！
             if (imgHash) {
               const hashPrefix = `vf_${imgHash}_`.toLowerCase();
               const hashHit = getAllImageItems().find((m) => {
@@ -2374,7 +2545,15 @@
                 const raw = String(m.displayName || m.name || m.title || m.fileName || "").toLowerCase();
                 return raw.startsWith(hashPrefix);
               });
-              if (hashHit) return hashHit;
+              if (hashHit) {
+                window.__thinUploadedByName[uploadCacheKey] = hashHit.id;
+                return hashHit;
+              }
+            }
+            const cachedId = window.__thinUploadedByName[uploadCacheKey];
+            if (cachedId) {
+              const cachedHit = getAllImageItems().find((m) => m.id === cachedId && isImgReady(m));
+              if (cachedHit) return cachedHit;
             }
             if (window.__thinCollKey && window.__thinCollKey in pInst) {
               try {
@@ -2402,7 +2581,7 @@
             return null;
           };
 
-          let foundImg = findInCollection();
+          let foundImg = forceUpload ? null : findInCollection();
           if (!foundImg && imgB64) {
             const beforeIds = new Set(getAllImageItems().map((m) => m.id));
             const bin = atob(imgB64);
@@ -2537,24 +2716,32 @@
             }
             }
             const uploadStartMs = Date.now();
-            for (let t = 0; t < 60 && !foundImg; t++) {
+            // [v1.2.71] 强制使用真实墙钟 25s 上限，防止后台标签页 setTimeout 节流将 60 轮拖成 3~5 分钟触发 180s 无回执止损
+            for (let t = 0; t < 60 && !foundImg && (Date.now() - uploadStartMs < 25000); t++) {
               await new Promise((r) => setTimeout(r, 500));
-              foundImg = findInCollection();
-              if (foundImg && foundImg.id) {
-                window.__thinUploadedByName[uploadCacheKey] = foundImg.id;
-                window.__thinJustUploadedIds = window.__thinJustUploadedIds || new Map();
-                window.__thinJustUploadedIds.set(String(foundImg.id), { ts: Date.now(), beforeCount: beforeIds.size });
-                saveUploadCache();
-                await new Promise((r) => setTimeout(r, 1200));
-                foundImg = getAllImageItems().find((m) => m.id === foundImg.id) || findInCollection() || foundImg;
+              if (!forceUpload) {
+                foundImg = findInCollection();
                 if (foundImg && foundImg.id) {
+                  window.__thinUploadedByName[uploadCacheKey] = foundImg.id;
+                  window.__thinJustUploadedIds = window.__thinJustUploadedIds || new Map();
                   window.__thinJustUploadedIds.set(String(foundImg.id), { ts: Date.now(), beforeCount: beforeIds.size });
+                  saveUploadCache();
+                  await new Promise((r) => setTimeout(r, 1200));
+                  foundImg = getAllImageItems().find((m) => m.id === foundImg.id) || findInCollection() || foundImg;
+                  if (foundImg && foundImg.id) {
+                    window.__thinJustUploadedIds.set(String(foundImg.id), { ts: Date.now(), beforeCount: beforeIds.size });
+                  }
                 }
               }
               if (!foundImg) {
                 const allNow = getAllImageItems();
-                // 仅检查最新出现在列表头部(前 5 项)的真新图，绝不误捡滚动懒加载刷出的历史旧图！
-                const headNow = allNow.slice(0, 5);
+                // [v1.2.68] 立刻检测刚刚上传的图是否被 Google Flow 直接风控拒绝(如 PUBLIC_ERROR_PROMINENT_PEOPLE_UPLOAD)，绝不把死图塞进输入框！
+                const failedNew = allNow.slice(0, 8).find((m) => !beforeIds.has(m.id) && getImgFailCode(m));
+                if (failedNew) {
+                  throw new Error(`参考图上传被 Google Flow 拦截 (${getImgFailCode(failedNew)}): ${imgName}`);
+                }
+                // 仅检查最新出现在列表头部(前 5 项)或强制重传时新增的真新图，绝不误捡滚动懒加载刷出的历史旧图！
+                const headNow = forceUpload ? allNow.filter((m) => !beforeIds.has(m.id)) : allNow.slice(0, 5);
                 const newImg = headNow.find((m) => {
                   if (beforeIds.has(m.id)) return false;
                   const rawNm = String(m.displayName || m.name || m.title || m.fileName || "").toLowerCase();
@@ -2566,8 +2753,8 @@
                     const tsMs = typeof tsRaw === "number" ? (tsRaw < 1e12 ? tsRaw * 1000 : tsRaw) : Date.parse(String(tsRaw));
                     if (Number.isFinite(tsMs) && (uploadStartMs - tsMs) > 180000) return false;
                   }
-                  const hasMediaReady = Boolean(m && m.id && !String(m.id).startsWith("temp"));
-                  if (!hasMediaReady) return false;
+                const hasMediaReady = isImgReady(m);
+                if (!hasMediaReady) return false;
                   return true;
                 });
                 if (newImg) {
@@ -2577,7 +2764,7 @@
                   window.__thinJustUploadedIds.set(String(newImg.id), { ts: Date.now(), beforeCount: beforeIds.size });
                   saveUploadCache();
                   await new Promise((r) => setTimeout(r, 1200));
-                  foundImg = getAllImageItems().find((m) => m.id === newImg.id) || findInCollection() || newImg;
+                  foundImg = getAllImageItems().find((m) => m.id === newImg.id) || newImg;
                   if (foundImg && foundImg.id) {
                     window.__thinJustUploadedIds.set(String(foundImg.id), { ts: Date.now(), beforeCount: beforeIds.size });
                   }
@@ -2590,8 +2777,8 @@
           return foundImg;
       };
 
-      const foundImg = await ensureCollectionImage(job.ref_image_name, job.ref_image_hash, job.ref_image_b64, job.ref_image_mime);
-      const endImg = job.end_image_name
+      let foundImg = await ensureCollectionImage(job.ref_image_name, job.ref_image_hash, job.ref_image_b64, job.ref_image_mime);
+      let endImg = job.end_image_name
         ? await ensureCollectionImage(job.end_image_name, job.end_image_hash, job.end_image_b64, job.end_image_mime)
         : null;
 
@@ -2647,14 +2834,42 @@
           bindFn = addRefFn || (() => {});
           if (!bindFnSrc) bindFnSrc = "DOM_ONLY";
         }
+        const collectUuidsSafe = (obj) => {
+          const out = new Set();
+          if (!obj || typeof obj !== "object") return out;
+          try {
+            const s = JSON.stringify(obj);
+            if (s) {
+              const ms = s.match(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi);
+              if (ms) ms.forEach((u) => out.add(u.toLowerCase()));
+            }
+          } catch (_e) {
+            try {
+              for (const v of Object.values(obj)) {
+                if (typeof v === "string" && /^[0-9a-f-]{32,40}$/i.test(v)) out.add(v.toLowerCase());
+              }
+            } catch (_e2) {}
+          }
+          return out;
+        };
         const matchesImgObj = (cid, imgObj, expectedName = "", expectedHash = "") => {
           if (!cid) return false;
           if (!imgObj) return true;
           const sCid = String(cid);
+          const sCidLow = sCid.toLowerCase();
           if (sCid === String(imgObj.id || "") || (imgObj.primaryMediaId && sCid === String(imgObj.primaryMediaId))) return true;
-          // [v1.2.35] 兼容媒体库中存在同一张参考图的多个上传副本(不同 UUID)：按实际媒体对象的文件名/哈希前缀核验确系同一张图！
+          // [v1.2.60] 深度 UUID 集合比对：兼容新版 Flow 前端把媒体 UUID 藏在嵌套字段(oc/Fb/Bb/Bc/mediaGenerationId 等)！
           try {
-            const matchedItem = getAllImageItems().find((m) => m && (String(m.id || "") === sCid || String(m.primaryMediaId || "") === sCid));
+            if (collectUuidsSafe(imgObj).has(sCidLow)) return true;
+          } catch (_ue) {}
+          // [v1.2.35/60] 兼容媒体库中存在同一张参考图的多个上传副本(不同 UUID)：按实际媒体对象的文件名/哈希前缀核验确系同一张图！
+          try {
+            const allItems = getAllImageItems();
+            const matchedItem = allItems.find((m) => m && (
+              String(m.id || "") === sCid ||
+              String(m.primaryMediaId || "") === sCid ||
+              collectUuidsSafe(m).has(sCidLow)
+            ));
             if (matchedItem) {
               const mRaw = String(matchedItem.displayName || matchedItem.name || matchedItem.title || matchedItem.fileName || "");
               const tRaw = String(imgObj.displayName || imgObj.name || imgObj.title || imgObj.fileName || expectedName || "");
@@ -2671,8 +2886,157 @@
               const arr = gi.ma();
               if (Array.isArray(arr)) return arr;
             }
+            if (gi && typeof gi.na === "function") {
+              const arr = gi.na();
+              if (Array.isArray(arr)) return arr;
+            }
+            if (gi) {
+              for (const k of Object.keys(gi)) {
+                const fn = gi[k];
+                if (typeof fn === "function" && typeof fn.set === "function") {
+                  try {
+                    const arr = fn();
+                    if (Array.isArray(arr) && arr.length > 0 && arr[0] && (arr[0].id || arr[0].mediaId) && (arr[0].position || arr[0].fe || arr[0].te)) {
+                      return arr;
+                    }
+                  } catch (_s) {}
+                }
+              }
+            }
           } catch (_e) {}
           return [];
+        };
+        // [v1.2.62 终极破壁] 动态探测新版 Flow 前端 gi 原型上的原生首尾帧挂载方法 qw({id:a,position:b})，0.3秒零点击直挂！
+        let giPosSetterFn = null;
+        let giPosSetterName = "";
+        try {
+          let gp = gi ? Object.getPrototypeOf(gi) : null;
+          while (gp && gp !== Object.prototype && !giPosSetterFn) {
+            for (const pk of Reflect.ownKeys(gp)) {
+              if (pk === "constructor") continue;
+              const fn = gi[pk];
+              if (typeof fn !== "function") continue;
+              const cs = fn.toString();
+              if (/\(\s*\{\s*id\s*:\s*\w+\s*,\s*position\s*:\s*\w+/i.test(cs) && cs.includes(".update(")) {
+                giPosSetterFn = fn.bind(gi);
+                giPosSetterName = String(pk);
+                break;
+              }
+            }
+            gp = Object.getPrototypeOf(gp);
+          }
+        } catch (_gps) {}
+        if (giPosSetterFn && bindFnSrc === "DOM_ONLY") {
+          bindFnSrc = `GI_POS(${giPosSetterName})`;
+        }
+        const findGiNaSig = () => {
+          if (!gi) return null;
+          if (typeof gi.na === "function" && typeof gi.na.set === "function") return gi.na;
+          if (typeof gi.ma === "function" && typeof gi.ma.set === "function") return gi.ma;
+          for (const k of Object.keys(gi)) {
+            const fn = gi[k];
+            if (typeof fn === "function" && typeof fn.set === "function") {
+              try {
+                const arr = fn();
+                if (Array.isArray(arr) && arr.length > 0 && arr[0] && (arr[0].id || arr[0].mediaId)) return fn;
+              } catch (_s) {}
+            }
+          }
+          return null;
+        };
+        const countComposerImgsEarly = () => {
+          const isComp = (el) => {
+            if (!el || el === document.body || el === document.documentElement) return false;
+            if (el.tagName === "MAIN" || el.tagName === "SECTION") return false;
+            if (el.querySelector("video, flow-media-tile, flow-image-tile, flow-video-tile, flow-pending-tile")) return false;
+            const r = el.getBoundingClientRect ? el.getBoundingClientRect() : null;
+            if (r && r.height > 0 && r.height > Math.max(480, window.innerHeight * 0.78)) return false;
+            return true;
+          };
+          let box = document.querySelector("flow-prompt-box");
+          if (!box && editorEl) {
+            const byC = editorEl.closest("flow-prompt-box, form, [class*='prompt-box'], [class*='promptBox'], [class*='composer']");
+            if (byC && isComp(byC)) box = byC;
+            let cur = editorEl.parentElement;
+            for (let i = 0; i < 4 && cur && cur !== document.body; i++) {
+              if (!isComp(cur)) break;
+              if (cur.querySelector("img")) { box = cur; break; }
+              if (cur.querySelector("button.generate-icon-button, button[aria-label*='生成'], button[aria-label*='Generate'], button[aria-label*='Create']")) box = cur;
+              cur = cur.parentElement;
+            }
+          }
+          if (!box) return 0;
+          return Array.from(box.querySelectorAll("img")).filter((im) => {
+            const s = String(im.getAttribute("src") || "").trim();
+            if (!s || /\.svg(\?|$)|gstatic\.com|\/icons\//i.test(s)) return false;
+            const r = im.getBoundingClientRect ? im.getBoundingClientRect() : null;
+            return !r || (r.width >= 16 && r.height >= 16);
+          }).length;
+        };
+        let lastPosDiag = "";
+        const attachViaGiPosSetter = async (imgObj, isLast = false, learnedPos = undefined) => {
+          if (!giPosSetterFn || !imgObj) return false;
+          const pos = learnedPos !== undefined ? learnedPos : (isLast ? "LAST_FRAME" : "FIRST_FRAME");
+          const candIds = [];
+          if (imgObj.primaryMediaId) candIds.push(String(imgObj.primaryMediaId));
+          if (imgObj.id && !candIds.includes(String(imgObj.id))) candIds.push(String(imgObj.id));
+          if (!candIds.length) return false;
+          const minNeeded = isLast ? 2 : 1;
+          const naSig = findGiNaSig();
+          const diagParts = [];
+          for (let ci = 0; ci < candIds.length; ci++) {
+            const cid = candIds[ci];
+            try {
+              findSig((v) => v === "VIDEO_REFERENCES" || v === "VIDEO_FRAMES" || v === "IMAGE")?.set("VIDEO_FRAMES");
+            } catch (_m) {}
+            try {
+              giPosSetterFn({ id: cid, position: pos });
+            } catch (_pe) {}
+            await new Promise((r) => setTimeout(r, 900));
+            const curId = isLast ? getGiLastId() : getGiFirstId();
+            const imgs1 = countComposerImgsEarly();
+            diagParts.push(`c${ci}(${cid.slice(0,6)}):qw[id=${curId.slice(0,6)},im=${imgs1}]`);
+            if (curId && imgs1 >= minNeeded) {
+              await restoreAfterNativeAnimate();
+              lastPosDiag = diagParts.join(";");
+              return true;
+            }
+            if (naSig) {
+              try {
+                const prevArr = Array.isArray(naSig()) ? naSig().filter((x) => x && x.te !== pos && x.position !== pos && x.fe !== pos) : [];
+                const mediaUrl = String(imgObj.yc?.Cc || (Array.isArray(imgObj.history) && imgObj.history[0]?.Cc) || imgObj.Cc || "");
+                const mediaAr = Number(imgObj.yc?.aspectRatio || imgObj.aspectRatio) || (isLandscape ? (16 / 9) : (9 / 16));
+                const entry = {
+                  id: cid,
+                  mediaId: cid,
+                  mediaType: "IMAGE",
+                  aspectRatio: mediaAr,
+                  kc: {},
+                  te: pos,
+                  ...(mediaUrl ? { Cc: mediaUrl } : {}),
+                  Ag: { top: 0, left: 0, bottom: 1, right: 1 },
+                };
+                naSig.set(isLast ? [...prevArr, entry] : [entry, ...prevArr]);
+                await new Promise((r) => setTimeout(r, 500));
+                const curIdA = isLast ? getGiLastId() : getGiFirstId();
+                const imgsA = countComposerImgsEarly();
+                diagParts.push(`naSet[id=${curIdA.slice(0,6)},im=${imgsA},u=${mediaUrl?1:0}]`);
+                if (curIdA && imgsA >= minNeeded) {
+                  await restoreAfterNativeAnimate();
+                  lastPosDiag = diagParts.join(";");
+                  return true;
+                }
+              } catch (_ne) { diagParts.push(`naErr=${String(_ne).slice(0,25)}`); }
+            }
+            // [v1.2.68] 若当前 ID 未真正渲染出可见缩略图(如裂图/死图)，必须清空并恢复提示词，严禁残留破损占位符！
+            if (!isLast) {
+              try { gi.clear(); } catch (_gc) {}
+              await new Promise((r) => setTimeout(r, 150));
+              await restoreAfterNativeAnimate();
+            }
+          }
+          lastPosDiag = diagParts.join(";");
+          return false;
         };
         const getGiFirstId = () => {
           try {
@@ -2680,7 +3044,7 @@
             if (f && (f.id || f.mediaId)) return String(f.id || f.mediaId);
             const ma = getGiMaList();
             if (ma.length) {
-              const firstItem = ma.find((x) => x && (x.fe === "FIRST_FRAME" || x.position === "FIRST_FRAME")) || ma[0];
+              const firstItem = ma.find((x) => x && (x.fe === "FIRST_FRAME" || x.te === "FIRST_FRAME" || x.position === "FIRST_FRAME")) || ma[0];
               if (firstItem && (firstItem.id || firstItem.mediaId)) return String(firstItem.id || firstItem.mediaId);
             }
             return "";
@@ -2692,7 +3056,7 @@
             if (l && (l.id || l.mediaId)) return String(l.id || l.mediaId);
             const ma = getGiMaList();
             if (ma.length >= 2) {
-              const lastItem = ma.find((x) => x && (x.fe === "LAST_FRAME" || x.position === "LAST_FRAME")) || ma[1];
+              const lastItem = ma.find((x) => x && (x.fe === "LAST_FRAME" || x.te === "LAST_FRAME" || x.position === "LAST_FRAME")) || ma[1];
               if (lastItem && (lastItem.id || lastItem.mediaId)) return String(lastItem.id || lastItem.mediaId);
             }
             return "";
@@ -2705,9 +3069,9 @@
             const cntSig2 = findSig((v) => typeof v === "number" && (v === 1 || v === 2 || v === 3 || v === 4));
             if (cntSig2 && cntSig2() !== 1) cntSig2.set(1);
             const tSec = Number(job.seconds) || 8;
-            const dSigN = findSig((v) => typeof v === "number" && [4, 5, 6, 8, 10, 12].includes(v));
+            const dSigN = findSig((v) => typeof v === "number" && [3, 4, 5, 6, 7, 8, 9, 10, 12].includes(v));
             if (dSigN) dSigN.set(tSec);
-            const dSigS = findSig((v) => typeof v === "string" && /^\d+s?$/i.test(v) && [4, 5, 6, 8, 10, 12].includes(parseInt(v, 10)));
+            const dSigS = findSig((v) => typeof v === "string" && /^\d+s?$/i.test(v) && [3, 4, 5, 6, 7, 8, 9, 10, 12].includes(parseInt(v, 10)));
             if (dSigS) dSigS.set(dSigS().endsWith("s") ? `${tSec}s` : String(tSec));
             if (modelSig) modelSig.set(targetModel);
             if (promptSig) {
@@ -2724,16 +3088,40 @@
               gi.mode.set(targetMode);
             }
             if (targetMode === "VIDEO_FRAMES" && gi) {
+              // [v1.2.53 修复] 动态探测 gi / pBox 原型上设置 FIRST_FRAME 的原生方法（适配新版 Flow 前端构建）
+              const invokeGiFrameSetter = (imgObj, isLast) => {
+                if (!imgObj) return false;
+                if (!isLast && typeof gi.setFirstFrame === "function") { gi.setFirstFrame(imgObj); return true; }
+                if (isLast && typeof gi.setLastFrame === "function") { gi.setLastFrame(imgObj); return true; }
+                if (!isLast && gi.firstFrame && typeof gi.firstFrame.set === "function") { gi.firstFrame.set(imgObj); return true; }
+                if (isLast && gi.lastFrame && typeof gi.lastFrame.set === "function") { gi.lastFrame.set(imgObj); return true; }
+                const slotTag = isLast ? "LAST_FRAME" : "FIRST_FRAME";
+                try {
+                  let gp = Object.getPrototypeOf(gi);
+                  while (gp && gp !== Object.prototype) {
+                    for (const pk of Reflect.ownKeys(gp)) {
+                      if (pk === "constructor") continue;
+                      const gfn = gi[pk];
+                      if (typeof gfn !== "function" || gfn.length < 1) continue;
+                      const src = gfn.toString();
+                      if (src.includes(slotTag) && !/clear|remove|delete|submit/i.test(src)) {
+                        try {
+                          if (gfn.length === 1) gfn.call(gi, imgObj);
+                          else gfn.call(gi, imgObj, slotTag);
+                          return true;
+                        } catch (_ie) {}
+                      }
+                    }
+                    gp = Object.getPrototypeOf(gp);
+                  }
+                } catch (_gpe) {}
+                return false;
+              };
               if (foundImg && getGiFirstId() !== String(foundImg.id || "")) {
-                if (typeof gi.setFirstFrame === "function") gi.setFirstFrame(foundImg);
-                else if (gi.firstFrame && typeof gi.firstFrame.set === "function") gi.firstFrame.set(foundImg);
+                invokeGiFrameSetter(foundImg, false);
               }
               if (endImg && !matchesImgObj(getGiLastId(), endImg, job.end_image_name, job.end_image_hash)) {
-                if (typeof gi.setLastFrame === "function") {
-                  gi.setLastFrame(endImg);
-                } else if (gi.lastFrame && typeof gi.lastFrame.set === "function") {
-                  gi.lastFrame.set(endImg);
-                }
+                invokeGiFrameSetter(endImg, true);
               }
             }
           } catch (e) {
@@ -2752,38 +3140,78 @@
               return false;
             }
             const vhNow = window.innerHeight || 900;
-            const btns = Array.from(boxNow.querySelectorAll('button, [role="button"]')).filter((b) => {
+            const labelOf = (b) => `${b.getAttribute("aria-label") || ""} ${(b.innerText || "").trim()}`.trim();
+            const isBoxPrompt = Boolean(boxNow.matches && boxNow.matches("flow-prompt-box"));
+            const collectPromptBtns = () => Array.from(boxNow.querySelectorAll('button, [role="button"]')).filter((b) => {
               if (b.closest("aside, nav, header, [role='navigation'], [class*='sidebar'], [class*='rail'], [class*='left-nav'], [class*='tool']")) return false;
               const r = b.getBoundingClientRect ? b.getBoundingClientRect() : null;
-              if (r && r.left < 100 && r.top < vhNow * 0.72) return false;
+              // [v1.2.50 修复] 长多行提示词或矮窗口会把输入框左上角[开始]/[⇄]顶至 top<72%：位于 flow-prompt-box 内或命中首尾帧/交换标签时严禁误杀
+              const tBtn = labelOf(b);
+              const isSlotOrInPrompt = isBoxPrompt
+                || Boolean(b.closest("flow-prompt-box"))
+                || /^(开始|開始|首帧|起始|start|first\s*frame|结束|結束|尾帧|end|last\s*frame)/i.test(tBtn)
+                || /swap_horiz|compare_arrows|sync_alt/i.test(b.innerHTML || "");
+              if (!isSlotOrInPrompt && r && r.left < 100 && r.top < vhNow * 0.72) return false;
               return !r || (r.width > 0 && r.height > 0);
             });
-            const labelOf = (b) => `${b.getAttribute("aria-label") || ""} ${(b.innerText || "").trim()}`.trim();
+            let btns = collectPromptBtns();
             const isExcluded = (txt) => /生成|generate|清除|clear|veo|omni|lite|fast|quality|16:9|9:16|landscape|portrait|横|竖|x[1-4]|720|360|settings|设置|close|关闭|remove|移除|delete|删除|视频|video|图像|image|frames|帧|ingredients|素材/i.test(txt);
-            let slotBtn = btns.find((b) => {
-              const t = labelOf(b);
-              return isEndFrame
-                ? /^(结束|結束|尾帧|end|last\s*frame|종료|終了|fin|final|fim|fine|koniec|ende|конец|kết\s*thúc|bitiş|akhir)$/i.test(t)
-                  || /end\s*frame|last\s*frame|尾帧|结束帧|結束幀|마지막\s*프레임|종료|ostatni.*klatk|ultimo\s*fotogram|último\s*fotogram|dernier/i.test(t)
-                : /^(开始|開始|首帧|起始|start|first\s*frame|시작|inicio|início|inizio|début|początek|anfang|начало|bắt\s*đầu|başlangıç|awal|mulai)$/i.test(t)
-                  || /start\s*frame|first\s*frame|首帧|开始帧|開始幀|起始帧|첫\s*번째\s*프레임|시작|pierwsz.*klatk|primo\s*fotogram|primer\s*fotogram|premier/i.test(t);
-            });
-            // 语言无关兜底：通过“交换首尾帧”按钮的左右相邻位置精准定位首帧(左侧)与尾帧(右侧)，任意语言界面 100% 通吃！
+            const findSlotBtnFrom = (btnList) => {
+              let found = btnList.find((b) => {
+                const t = labelOf(b);
+                return isEndFrame
+                  ? /^(结束|結束|尾帧|end|last\s*frame|종료|終了|fin|final|fim|fine|koniec|ende|конец|kết\s*thúc|bitiş|akhir)$/i.test(t)
+                    || /end\s*frame|last\s*frame|尾帧|结束帧|結束幀|마지막\s*프레임|종료|ostatni.*klatk|ultimo\s*fotogram|último\s*fotogram|dernier/i.test(t)
+                  : /^(开始|開始|首帧|起始|start|first\s*frame|시작|inicio|início|inizio|début|początek|anfang|начало|bắt\s*đầu|başlangıç|awal|mulai)$/i.test(t)
+                    || /start\s*frame|first\s*frame|首帧|开始帧|開始幀|起始帧|첫\s*번째\s*프레임|시작|pierwsz.*klatk|primo\s*fotogram|primer\s*fotogram|premier/i.test(t);
+              });
+              // 语言无关兜底：通过“交换首尾帧”按钮的左右相邻位置精准定位首帧(左侧)与尾帧(右侧)，任意语言界面 100% 通吃！
+              if (!found) {
+                const swapIdx = btnList.findIndex((b) => {
+                  const t = labelOf(b);
+                  const htmlTxt = (b.innerHTML || "");
+                  return /swap_horiz|compare_arrows|sync_alt|交换.*帧|交換.*幀|바꾸|swap.*frame|intercambiar|zamień|scambia|échanger|tauschen|trocar|入れ替/i.test(t + " " + htmlTxt);
+                });
+                if (swapIdx > 0 && !isEndFrame && !/cancel|close|remove|图片素材/i.test(labelOf(btnList[swapIdx - 1]))) found = btnList[swapIdx - 1];
+                else if (swapIdx >= 0 && swapIdx + 1 < btnList.length && isEndFrame && !/cancel|close|remove|图片素材/i.test(labelOf(btnList[swapIdx + 1]))) found = btnList[swapIdx + 1];
+              }
+              if (!found && !isEndFrame) {
+                found = btnList.find((b) => {
+                  const t = labelOf(b);
+                  if (isExcluded(t)) return false;
+                  return /^(add|\+|添加)$/i.test(t) || /add\s*(media|image|frame|start)|add_photo|添加.*(图|帧|素材)/i.test(t);
+                });
+              }
+              return found || null;
+            };
+            let slotBtn = findSlotBtnFrom(btns);
+            // [v1.2.51 修复] 首/尾帧槽位被上一镜残留芯片("图片素材 cancel")占用时，先点击 cancel 清空槽位再重找[开始]/[结束]按钮！
             if (!slotBtn) {
-              const swapIdx = btns.findIndex((b) => {
+              const staleCancelBtns = btns.filter((b) => {
                 const t = labelOf(b);
-                const htmlTxt = (b.innerHTML || "");
-                return /swap_horiz|compare_arrows|sync_alt|交换.*帧|交換.*幀|바꾸|swap.*frame|intercambiar|zamień|scambia|échanger|tauschen|trocar|入れ替/i.test(t + " " + htmlTxt);
+                const h = String(b.innerHTML || "");
+                const hasChipImg = Boolean(b.querySelector("img")) || Boolean(b.parentElement && b.parentElement.querySelector("img"));
+                return /图片素材.*cancel|media.*cancel|frame.*cancel|remove\s*(frame|image|media)|移除|删除图片/i.test(t)
+                  || (hasChipImg && /\bcancel\b|\bclose\b/i.test(t + " " + h));
               });
-              if (swapIdx > 0 && !isEndFrame) slotBtn = btns[swapIdx - 1];
-              else if (swapIdx >= 0 && swapIdx + 1 < btns.length && isEndFrame) slotBtn = btns[swapIdx + 1];
-            }
-            if (!slotBtn && !isEndFrame) {
-              slotBtn = btns.find((b) => {
-                const t = labelOf(b);
-                if (isExcluded(t)) return false;
-                return /^(add|\+|添加)$/i.test(t) || /add\s*(media|image|frame|start)|add_photo|添加.*(图|帧|素材)/i.test(t);
-              });
+              if (staleCancelBtns.length) {
+                const targetCancel = isEndFrame && staleCancelBtns.length > 1 ? staleCancelBtns[staleCancelBtns.length - 1] : staleCancelBtns[0];
+                const innerCancel = targetCancel.querySelector('button, [role="button"], mat-icon, [class*="cancel"], [class*="close"]');
+                const clickEl = innerCancel || targetCancel;
+                try {
+                  const cr = clickEl.getBoundingClientRect ? clickEl.getBoundingClientRect() : { left: 0, top: 0, width: 0, height: 0 };
+                  const cx = Math.round(cr.left + cr.width / 2);
+                  const cy = Math.round(cr.top + cr.height / 2);
+                  if (typeof PointerEvent !== "undefined") {
+                    clickEl.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true, composed: true, view: window, clientX: cx, clientY: cy, pointerId: 1, isPrimary: true, button: 0, buttons: 1 }));
+                    clickEl.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, cancelable: true, composed: true, view: window, clientX: cx, clientY: cy, pointerId: 1, isPrimary: true, button: 0, buttons: 0 }));
+                  }
+                  clickEl.click();
+                } catch (_cc) {}
+                await new Promise((r) => setTimeout(r, 500));
+                btns = collectPromptBtns();
+                slotBtn = findSlotBtnFrom(btns);
+              }
             }
             if (!slotBtn) {
               lastDomAttachDiag = "noSlotBtn:" + btns.map((b) => labelOf(b).replace(/\s+/g, " ").slice(0, 18)).filter(Boolean).slice(0, 10).join("|");
@@ -2840,7 +3268,8 @@
             try {
               const pushToken = (v) => {
                 if (typeof v !== "string") return;
-                if (!(/^https?:\/\//i.test(v) || v.includes("/asb/") || /^ANqv[A-Za-z0-9_-]{12,}/.test(v) || /googleusercontent\.com/i.test(v)) || v.length <= 14) return;
+                // [v1.2.52 修复] 严格仅采集真 URL / /asb/ / ANqv / AEOJ 图片资源 token，严禁宽泛匹配任意 24 位字符串导致误点错图！
+                if (!(/^https?:\/\//i.test(v) || v.includes("/asb/") || /^(?:ANqv|AEOJ)[A-Za-z0-9_-]{12,}/.test(v) || /googleusercontent\.com/i.test(v)) || v.length <= 14) return;
                 const cleanU = v.split("?")[0];
                 if (cleanU.length > 14 && !targetUrlTokens.includes(cleanU)) targetUrlTokens.push(cleanU);
                 const lastSeg = cleanU.split("/").filter(Boolean).pop() || "";
@@ -2895,30 +3324,50 @@
             let sampleImgInfo = "";
             const targetHashNow = isEndFrame ? String(job.end_image_hash || "").toLowerCase() : String(job.ref_image_hash || "").toLowerCase();
             const matchNgContext = (im) => {
+              const checkMediaObj = (obj) => {
+                if (!obj || typeof obj !== "object") return false;
+                const iid = String(obj.id || obj.mediaId || "");
+                const ipid = String(obj.primaryMediaId || "");
+                if (mid && iid === mid) return true;
+                if (pid && (iid === pid || ipid === pid)) return true;
+                const iraw = String(obj.displayName || obj.name || obj.fileName || obj.title || "");
+                if (targetHashNow && iraw.toLowerCase().includes(`vf_${targetHashNow}_`)) return true;
+                if (normTarget && iraw && stripExt(iraw) === normTarget) return true;
+                return false;
+              };
               try {
                 let el = im;
-                for (let step = 0; step < 5 && el; step++, el = el.parentElement) {
+                for (let step = 0; step < 8 && el; step++, el = el.parentElement) {
                   const ctx = el.__ngContext__;
                   if (!Array.isArray(ctx)) continue;
                   for (const item of ctx) {
-                    if (!item || typeof item !== "object") continue;
-                    const iid = String(item.id || item.mediaId || "");
-                    const ipid = String(item.primaryMediaId || "");
-                    if (mid && iid === mid) return true;
-                    if (pid && (iid === pid || ipid === pid)) return true;
-                    const iraw = String(item.displayName || item.name || item.fileName || item.title || "");
-                    if (targetHashNow && iraw.toLowerCase().includes(`vf_${targetHashNow}_`)) return true;
-                    if (normTarget && iraw && stripExt(iraw) === normTarget) return true;
+                    if (!item) continue;
+                    if (typeof item === "object") {
+                      if (checkMediaObj(item)) return true;
+                      for (const subK of ["media", "image", "asset", "item", "data", "value", "primaryMedia", "mediaItem"]) {
+                        const sv = item[subK];
+                        if (!sv) continue;
+                        if (typeof sv === "object" && checkMediaObj(sv)) return true;
+                        if (typeof sv === "function" && sv.length === 0) {
+                          try { if (checkMediaObj(sv.call(item))) return true; } catch (_se0) {}
+                        }
+                      }
+                    } else if (typeof item === "function" && item.length === 0) {
+                      try { if (checkMediaObj(item())) return true; } catch (_se1) {}
+                    }
                   }
                 }
               } catch (_nce) {}
               return false;
             };
+            window.__thinAsbSrcById = window.__thinAsbSrcById || {};
+            const knownSrcForTarget = (mid && window.__thinAsbSrcById[mid]) || (pid && window.__thinAsbSrcById[pid]) || "";
             const matchPick = (imgs) => imgs.find((im) => {
               const alt = stripExt(im.getAttribute("alt") || im.getAttribute("title") || "");
               const src = String(im.getAttribute("src") || "");
               const srcNoQ = src.split("?")[0];
               const cardTxt = stripExt((im.closest('button, [role="option"], [role="menuitem"], [class*="tile"], [class*="card"], [class*="item"], div') || im).innerText || "");
+              if (knownSrcForTarget && (src === knownSrcForTarget || (srcNoQ.length > 20 && srcNoQ === knownSrcForTarget.split("?")[0]))) return true;
               if (pid && src.includes(pid)) return true;
               if (mid && src.includes(mid)) return true;
               if (targetUrlTokens.some((tok) => src.includes(tok) || (srcNoQ.length > 25 && tok.includes(srcNoQ)))) return true;
@@ -2928,17 +3377,35 @@
             });
             let pick = null;
             for (const ov of overlays) {
-              const imgs = Array.from(ov.querySelectorAll("img")).filter((im) => {
+              const getOvImgs = () => Array.from(ov.querySelectorAll("img")).filter((im) => {
                 const src = String(im.getAttribute("src") || "").trim();
                 if (!src || /\.svg(\?|$)|gstatic\.com|\/icons\//i.test(src)) return false;
                 const r = im.getBoundingClientRect ? im.getBoundingClientRect() : null;
                 return !r || (r.width >= 24 && r.height >= 24);
               });
+              let imgs = getOvImgs();
               ovImgTotal = Math.max(ovImgTotal, imgs.length);
               if (!imgs.length) continue;
               pick = matchPick(imgs);
-              if (!pick) {
-                // 在浮层搜索框输入目标图唯一短码/文件名精准过滤后再点第一张（必须确实发生过滤才允许点 filtered[0]，防止未过滤时误点旧图！）
+              // [v1.2.65] 已有 giPosSetterFn 时跳过耗时滚动与 4 轮搜索，直接快速校验！
+              if (!pick && !giPosSetterFn) {
+                const scrollables = [ov, ...Array.from(ov.querySelectorAll('*'))].filter((el) => {
+                  try { return el.scrollHeight > el.clientHeight + 20 && el.clientHeight > 60; } catch (_s) { return false; }
+                });
+                for (const sc of scrollables.slice(0, 2)) {
+                  for (let step = 1; step <= 4 && !pick; step++) {
+                    try { sc.scrollTop = step * 360; } catch (_s2) {}
+                    await new Promise((r) => setTimeout(r, 320));
+                    const moreImgs = getOvImgs();
+                    ovImgTotal = Math.max(ovImgTotal, moreImgs.length);
+                    pick = matchPick(moreImgs);
+                  }
+                  if (pick) break;
+                  try { sc.scrollTop = 0; } catch (_s3) {}
+                }
+              }
+              if (!pick && !giPosSetterFn) {
+                // [v1.2.53 修复] 优先用唯一 8 位哈希(如 52b6442c / d245e0be) 与 vf_hash 搜索；严禁 22 字符截断碰撞不同行同名图，且仅当过滤结果唯一(filtered.length===1)或 matchPick 命中时才点击！
                 const searchInp = ov.querySelector('input[type="text"], input[type="search"], input:not([type="file"])');
                 if (searchInp && (normTarget || targetImg)) {
                   try {
@@ -2948,26 +3415,29 @@
                     const hashM = String(targetName || "").match(/[0-9a-f]{8}/i);
                     const queries = [];
                     if (targetHash) queries.push(`vf_${targetHash}`);
-                    if (rawDisp) queries.push(rawDisp.replace(/\.[^.]+$/, "").slice(0, 28));
-                    if (rawStem) queries.push(rawStem.slice(0, 22));
                     if (hashM) queries.push(hashM[0]);
+                    if (rawDisp) queries.push(rawDisp.replace(/\.[^.]+$/, ""));
+                    if (rawStem) queries.push(rawStem);
                     const uniqQ = Array.from(new Set(queries.filter(Boolean)));
                     const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
                     for (const q of uniqQ) {
                       if (setter) setter.call(searchInp, q);
                       else searchInp.value = q;
                       searchInp.dispatchEvent(new Event("input", { bubbles: true }));
-                      await new Promise((r) => setTimeout(r, 600));
-                      const filtered = Array.from(ov.querySelectorAll("img")).filter((im) => {
-                        const src = String(im.getAttribute("src") || "").trim();
-                        if (!src || /\.svg(\?|$)|gstatic\.com|\/icons\//i.test(src)) return false;
-                        const r = im.getBoundingClientRect ? im.getBoundingClientRect() : null;
-                        return !r || (r.width >= 24 && r.height >= 24);
-                      });
+                      searchInp.dispatchEvent(new Event("change", { bubbles: true }));
+                      await new Promise((r) => setTimeout(r, 650));
+                      const filtered = getOvImgs();
                       if (filtered.length >= 1) {
-                        pick = matchPick(filtered) || ((filtered.length === 1 || filtered.length < imgs.length) ? filtered[0] : null);
+                        pick = matchPick(filtered) || (filtered.length === 1 ? filtered[0] : null);
                         if (pick) break;
                       }
+                    }
+                    if (!pick) {
+                      if (setter) setter.call(searchInp, "");
+                      else searchInp.value = "";
+                      searchInp.dispatchEvent(new Event("input", { bubbles: true }));
+                      searchInp.dispatchEvent(new Event("change", { bubbles: true }));
+                      await new Promise((r) => setTimeout(r, 600));
                     }
                   } catch (_se) {}
                 }
@@ -3004,6 +3474,182 @@
                 await new Promise((r) => setTimeout(r, 400));
               }
             }
+            // [v1.2.54 终极通吃] 新版 Flow 前端浮层仅露 /asb/AEOJ... 无文件名且禁用文件名搜索时：
+            // 逐个试探未缓存缩略图 -> 立刻读取 gi.firstFrame()/lastFrame() 精确 UUID 校验并永久缓存 src<->id 映射！
+            // 绝不盲挂错图（非目标图立即 gi.clear() 清空槽位），命中目标 UUID 立刻停止，一次校准后同标签页毫秒级秒挂！
+            if (!pick && overlays.length && !isEndFrame) {
+              const cachedSrcSet = new Set(Object.values(window.__thinAsbSrcById || {}).map((u) => String(u || "").split("?")[0]));
+              const probeOverlays = overlays;
+              let probeRounds = 0;
+              const maxProbeRounds = 1;
+              const triedSrcs = new Set();
+              let probeDiag = "";
+              let firstMountedSnap = "";
+              // [v1.2.61] 在点击第 1 张缩略图前快照 gi 所有可写 Signal，点击后立刻比对哪个 Signal 发生了变化及精确数据结构！
+              const snapGiSigs = () => {
+                const out = {};
+                try {
+                  for (const k of Object.keys(gi || {})) {
+                    const v = gi[k];
+                    if (typeof v === "function" && typeof v.set === "function") {
+                      try { out[k] = JSON.stringify(v()); } catch (_se) { out[k] = "<unser>"; }
+                    }
+                  }
+                } catch (_sge) {}
+                return out;
+              };
+              const beforeSigs = snapGiSigs();
+              while (!clicked && probeRounds < maxProbeRounds) {
+                probeRounds++;
+                const curOvs = Array.from(document.querySelectorAll('.cdk-overlay-pane, [role="dialog"], mat-dialog-container, [role="listbox"], [role="menu"], [popover]:popover-open'))
+                  .filter((el) => { const r = el.getBoundingClientRect ? el.getBoundingClientRect() : null; return !r || (r.width >= 40 && r.height >= 40); })
+                  .reverse();
+                const getValidImgs = (root) => root ? Array.from(root.querySelectorAll("img")).filter((im) => {
+                  const s = String(im.getAttribute("src") || "").trim();
+                  if (!s || /\.svg(\?|$)|gstatic\.com|\/icons\//i.test(s)) return false;
+                  const r = im.getBoundingClientRect ? im.getBoundingClientRect() : null;
+                  return !r || (r.width >= 24 && r.height >= 24);
+                }) : [];
+                let ov0 = curOvs.find((el) => getValidImgs(el).length > 0) || probeOverlays.find((el) => getValidImgs(el).length > 0);
+                if (!ov0) {
+                  await new Promise((r) => setTimeout(r, 650));
+                  const curOvs2 = Array.from(document.querySelectorAll('.cdk-overlay-pane, [role="dialog"], mat-dialog-container, [role="listbox"], [role="menu"], [popover]:popover-open'))
+                    .filter((el) => { const r = el.getBoundingClientRect ? el.getBoundingClientRect() : null; return !r || (r.width >= 40 && r.height >= 40); })
+                    .reverse();
+                  ov0 = curOvs2.find((el) => getValidImgs(el).length > 0) || probeOverlays.find((el) => getValidImgs(el).length > 0);
+                }
+                if (!ov0) { probeDiag += "noOvImg;"; break; }
+                let candImgs = getValidImgs(ov0);
+                let nextIm = candImgs.find((im) => {
+                  const sNoQ = String(im.getAttribute("src") || "").split("?")[0];
+                  return sNoQ && !triedSrcs.has(sNoQ) && !cachedSrcSet.has(sNoQ);
+                }) || candImgs.find((im) => {
+                  const sNoQ = String(im.getAttribute("src") || "").split("?")[0];
+                  return sNoQ && !triedSrcs.has(sNoQ);
+                });
+                if (!nextIm) {
+                  // [v1.2.57 修复] 重开浮层后 scrollTop 会归零，必须分段向下滚到第 8~20 张缩略图再找未试过的图！
+                  const scs = [ov0, ...Array.from(ov0.querySelectorAll('*'))].filter((el) => {
+                    try { return el.scrollHeight > el.clientHeight + 20 && el.clientHeight > 60; } catch (_s) { return false; }
+                  });
+                  for (const sc of scs.slice(0, 2)) {
+                    for (let sp = 1; sp <= 8 && !nextIm; sp++) {
+                      try { sc.scrollTop = sp * 360; } catch (_s2) {}
+                      await new Promise((r) => setTimeout(r, 260));
+                      candImgs = getValidImgs(ov0);
+                      nextIm = candImgs.find((im) => {
+                        const sNoQ = String(im.getAttribute("src") || "").split("?")[0];
+                        return sNoQ && !triedSrcs.has(sNoQ) && !cachedSrcSet.has(sNoQ);
+                      }) || candImgs.find((im) => {
+                        const sNoQ = String(im.getAttribute("src") || "").split("?")[0];
+                        return sNoQ && !triedSrcs.has(sNoQ);
+                      });
+                    }
+                    if (nextIm) break;
+                  }
+                }
+                if (!nextIm) { probeDiag += `end@${candImgs.length};`; break; }
+                const nextSrc = String(nextIm.getAttribute("src") || "");
+                const nextSrcNoQ = nextSrc.split("?")[0];
+                triedSrcs.add(nextSrcNoQ);
+                const candBtn = nextIm.closest('button, [role="button"], [role="option"], [role="menuitem"], [tabindex="0"]') || nextIm;
+                try { candBtn.scrollIntoView({ block: "center", inline: "center" }); } catch (_ps) {}
+                fireRealClick(candBtn);
+                await new Promise((r) => setTimeout(r, 420));
+                if (nextIm.isConnected && candBtn !== nextIm && document.querySelector(".cdk-overlay-pane")) {
+                  fireRealClick(nextIm);
+                  await new Promise((r) => setTimeout(r, 350));
+                }
+                const mountedId = getGiFirstId();
+                if (mountedId) {
+                  // [v1.2.63 自学习劫持] 点完第 1 张缩略图后，直接偷取 Flow 官方刚刚写入 gi.na() 的精确对象结构与 position 枚举值，
+                  // 立刻清空并回填目标图的 UUID（先试 giPosSetterFn，再试 naSig.set 克隆体），0.5 秒精准直挂任意目标图！
+                  if (!matchesImgObj(mountedId, targetImg, targetName, targetHashNow)) {
+                    try {
+                      const naSig = findGiNaSig();
+                      const naCur = naSig ? naSig() : getGiMaList();
+                      const sampleEntry = (Array.isArray(naCur) && naCur.length) ? naCur[0] : (typeof gi?.firstFrame === "function" ? gi.firstFrame() : null);
+                      if (!firstMountedSnap) {
+                        const m1ImCnt = countComposerImgsEarly();
+                        const allBottomImgs = Array.from(document.querySelectorAll("img")).filter((im) => {
+                          const r = im.getBoundingClientRect ? im.getBoundingClientRect() : null;
+                          const s = String(im.getAttribute("src") || "");
+                          return r && r.top > (window.innerHeight * 0.65) && r.width >= 16 && s && !/\.svg/i.test(s);
+                        }).length;
+                        firstMountedSnap = `pos=[${lastPosDiag}]|m1Im=${m1ImCnt}|botIm=${allBottomImgs}|m1Id=${mountedId.slice(0,8)}`;
+                      }
+                      const learnedPos = sampleEntry ? (sampleEntry.position !== undefined ? sampleEntry.position : sampleEntry.fe) : undefined;
+                      // 1) 若学到了官方 position 枚举值，先清空再用官方 giPosSetterFn 挂载目标图！
+                      if (learnedPos !== undefined && giPosSetterFn) {
+                        try { gi.clear(); } catch (_gc0) {}
+                        await new Promise((r) => setTimeout(r, 180));
+                        const okLearned = await attachViaGiPosSetter(targetImg, isEndFrame, learnedPos);
+                        if (okLearned && matchesImgObj(getGiFirstId(), targetImg, targetName, targetHashNow)) {
+                          clicked = true;
+                          clickDiag = `learnedPos(${String(learnedPos)}):${getGiFirstId().slice(0, 8)}`;
+                          break;
+                        }
+                      }
+                      // 2) 若 giPosSetterFn 未生效，直接克隆 sampleEntry 替换 UUID 写入 naSig！
+                      if (naSig && sampleEntry && typeof sampleEntry === "object") {
+                        const oldIdStr = String(sampleEntry.id || sampleEntry.mediaId || mountedId);
+                        const candTgtIds = [String(targetImg.primaryMediaId || ""), String(targetImg.id || "")].filter((v, i, a) => v && a.indexOf(v) === i);
+                        for (const tid of candTgtIds) {
+                          const cloned = JSON.parse(JSON.stringify(sampleEntry).split(oldIdStr).join(tid));
+                          try { gi.clear(); } catch (_gc1) {}
+                          await new Promise((r) => setTimeout(r, 150));
+                          try { findSig((v) => v === "VIDEO_REFERENCES" || v === "VIDEO_FRAMES" || v === "IMAGE")?.set("VIDEO_FRAMES"); } catch (_gm1) {}
+                          naSig.set([cloned]);
+                          if (giPosSetterFn) { try { giPosSetterFn({ id: tid, position: isEndFrame ? "LAST_FRAME" : "FIRST_FRAME" }); } catch (_qp) {} }
+                          await new Promise((r) => setTimeout(r, 450));
+                          const pCnt = countComposerImgsEarly();
+                          if (matchesImgObj(getGiFirstId(), targetImg, targetName, targetHashNow) && pCnt >= 1) {
+                            clicked = true;
+                            clickDiag = `clonedNa(${tid.slice(0, 8)},imgs=${pCnt})`;
+                            break;
+                          }
+                        }
+                        if (clicked) break;
+                      }
+                    } catch (_sl) {
+                      firstMountedSnap += `|slErr=${String(_sl).slice(0, 60)}`;
+                    }
+                  }
+                  window.__thinAsbSrcById[mountedId] = nextSrcNoQ;
+                  cachedSrcSet.add(nextSrcNoQ);
+                  if (matchesImgObj(mountedId, targetImg, targetName, targetHashNow)) {
+                    clicked = true;
+                    clickDiag = `probeHit#${probeRounds}:${mountedId.slice(0, 8)}`;
+                    break;
+                  }
+                  probeDiag += `m${probeRounds}=${mountedId.slice(0, 6)};`;
+                  // 非目标图：立刻清空槽位并重新打开[开始]浮层继续试下一张
+                  try { gi.clear(); } catch (_gc) {}
+                  await new Promise((r) => setTimeout(r, 260));
+                  try { findSig((v) => v === "VIDEO_REFERENCES" || v === "VIDEO_FRAMES" || v === "IMAGE")?.set(targetMode); } catch (_gm) {}
+                  await new Promise((r) => setTimeout(r, 150));
+                  const freshBtns = collectPromptBtns();
+                  const freshSlot = findSlotBtnFrom(freshBtns);
+                  if (!freshSlot) { probeDiag += "noReopen;"; break; }
+                  fireRealClick(freshSlot);
+                  await new Promise((r) => setTimeout(r, 650));
+                } else {
+                  probeDiag += `noId#${probeRounds};`;
+                  break;
+                }
+              }
+              if (!clicked && probeDiag) {
+                const allImgsNow = getAllImageItems();
+                const tgtIdx = allImgsNow.findIndex((m) => m && String(m.id || "") === mid);
+                const tgtNm = String(targetImg?.displayName || targetImg?.name || "?").slice(0, 26);
+                const uuCnt = collectUuidsSafe(targetImg).size;
+                clickDiag = `coll=${allImgsNow.length}@${tgtIdx}|u=${uuCnt}|nm=${tgtNm}|${firstMountedSnap}|p=${probeDiag.slice(0, 60)}`;
+              }
+              if (clicked) {
+                // 校准命中后立即通过 Signal 恢复提示词/画幅/秒数/模型/数量=1（防止 gi.clear() 清空了提示词）
+                await restoreAfterNativeAnimate();
+              }
+            }
             lastDomAttachDiag = `slot=${labelOf(slotBtn).slice(0, 12)},ov=${overlays.length},newImgs=${newDomImgs.length},ovImgs=${ovImgTotal},clicked=${clicked},${clickDiag},${sampleImgInfo}`;
             if (!clicked) {
               document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
@@ -3015,16 +3661,19 @@
             return false;
           }
         };
-        // 1. [v1.2.39 原生 Angular 零点击挂图优先] VIDEO_FRAMES 用 animateImageFn(cR)，VIDEO_REFERENCES 用 addRefFn(ci) 毫秒级精准挂图
+        // 1. [v1.2.39/62 原生 Angular 零点击挂图优先] VIDEO_FRAMES 优先 animateImageFn(cR) 或新版 gi.qw({id,position})，毫秒级精准挂图
         if (targetMode === "VIDEO_FRAMES" && animateImageFn) {
           animateImageFn(foundImg);
           await new Promise((r) => setTimeout(r, 250));
           await restoreAfterNativeAnimate();
+        } else if (targetMode === "VIDEO_FRAMES" && giPosSetterFn) {
+          const okPos = await attachViaGiPosSetter(foundImg, false);
+          if (!okPos) await tryDomAttachFrame(foundImg, job.ref_image_name, false);
         } else if (targetMode === "VIDEO_REFERENCES" && addRefFn) {
           addRefFn(foundImg);
           await new Promise((r) => setTimeout(r, 350));
           await restoreAfterNativeAnimate();
-        } else if (bindFnSrc !== "DOM_ONLY") {
+        } else if (bindFnSrc !== "DOM_ONLY" && !bindFnSrc.startsWith("GI_POS(")) {
           bindFn(foundImg);
         } else {
           await tryDomAttachFrame(foundImg, job.ref_image_name, false);
@@ -3032,7 +3681,7 @@
         if (targetMode === "VIDEO_FRAMES") {
           for (let fw = 0; fw < 8; fw++) {
             await new Promise((r) => setTimeout(r, 250));
-            if (matchesImgObj(getGiFirstId(), foundImg)) break;
+            if (matchesImgObj(getGiFirstId(), foundImg, job.ref_image_name, job.ref_image_hash)) break;
             if (fw === 2 || fw === 5) {
               if (animateImageFn) {
                 animateImageFn(foundImg);
@@ -3040,7 +3689,7 @@
                 await restoreAfterNativeAnimate();
               } else {
                 forceSetGiFrames();
-                if (!matchesImgObj(getGiFirstId(), foundImg)) bindFn(foundImg);
+                if (!matchesImgObj(getGiFirstId(), foundImg, job.ref_image_name, job.ref_image_hash)) bindFn(foundImg);
               }
             }
           }
@@ -3049,9 +3698,13 @@
         if (endImg) {
           await new Promise((r) => setTimeout(r, 350));
           if (targetMode === "VIDEO_FRAMES") {
-            forceSetGiFrames();
+            if (giPosSetterFn) {
+              await attachViaGiPosSetter(endImg, true);
+            } else {
+              forceSetGiFrames();
+            }
             await new Promise((r) => setTimeout(r, 250));
-            if (!matchesImgObj(getGiLastId(), endImg)) {
+            if (!matchesImgObj(getGiLastId(), endImg, job.end_image_name, job.end_image_hash)) {
               await tryDomAttachFrame(endImg, job.end_image_name, true);
               await new Promise((r) => setTimeout(r, 350));
             }
@@ -3073,7 +3726,7 @@
           if (el.tagName === "MAIN" || el.tagName === "SECTION") return false;
           if (el.querySelector("video, flow-media-tile, flow-image-tile, flow-video-tile, flow-pending-tile")) return false;
           const r = el.getBoundingClientRect ? el.getBoundingClientRect() : null;
-          if (r && r.height > 0 && r.height > Math.min(420, window.innerHeight * 0.55)) return false;
+          if (r && r.height > 0 && r.height > Math.max(480, window.innerHeight * 0.78)) return false;
           return true;
         };
         const findPromptBoxContainer = () => {
@@ -3328,10 +3981,10 @@
         throw new Error(`触发异常活动风控，自动熔断冷却当前浏览器: ${preRiskErr}`);
       }
       const hasNoCreditsBanner = () => {
-        const nodes = document.querySelectorAll('[role="alert"], [role="dialog"], mat-dialog-container, .cdk-overlay-pane, snack-bar-container, simple-snack-bar, mat-snack-bar-container, .mat-mdc-snack-bar-label, [class*="credit"], [class*="quota"]');
+        const nodes = document.querySelectorAll('[role="alert"], [role="dialog"], mat-dialog-container, snack-bar-container, simple-snack-bar, mat-snack-bar-container, .mat-mdc-snack-bar-label');
         for (const n of nodes) {
           const txt = (n.innerText || "").trim();
-          if (/out of credits|run out of|not enough credits|insufficient credits|no credits|0\s*credits|monthly limit|daily limit|sin cr[eé]ditos|cr[eé]ditos insuficientes|no tienes suficientes cr[eé]ditos|积分不足|積分不足|余额不足|餘額不足|额度不足|額度不足|点数不足|點數不足|无法执行此操作|無法執行此操作|沒有剩餘|没有剩余|已用完|已耗尽/i.test(txt)) {
+          if (/out of credits|run out of|not enough credits|insufficient credits|no credits|\b0\s*credits\b|monthly limit|daily limit|sin cr[eé]ditos|cr[eé]ditos insuficientes|no tienes suficientes cr[eé]ditos|积分不足|積分不足|余额不足|餘額不足|额度不足|額度不足|点数不足|點數不足|无法执行此操作|無法執行此操作|沒有剩餘|没有剩余|已用完|已耗尽/i.test(txt)) {
             return txt.slice(0, 80);
           }
         }
@@ -3339,7 +3992,7 @@
       };
       const preCreditErr = hasNoCreditsBanner();
       if (preCreditErr) {
-        throw new Error(`积分不足/没有余额，自动跳过当前浏览器: ${preCreditErr}`);
+        throw new Error(`积分不足(< 本镜(${job.seconds || 8}s)所需积分)，自动跳过当前浏览器: ${preCreditErr}`);
       }
 
       // [v1.2.12] DRY_RUN 只读诊断模式：绝不点击提交（保证 0 扣分），回传完整 DOM/gi 诊断 JSON
@@ -3400,7 +4053,17 @@
       if (job.ref_image_name) {
         const finalBox = document.querySelector("flow-prompt-box")
           || (editorEl ? editorEl.closest("flow-prompt-box, form, [class*='prompt-box'], [class*='promptBox'], [class*='composer']") : null)
-          || (editorEl ? editorEl.parentElement?.parentElement : null);
+          || (() => {
+            if (!editorEl) return null;
+            let cur = editorEl.parentElement;
+            for (let i = 0; i < 4 && cur && cur !== document.body; i++) {
+              const r = cur.getBoundingClientRect ? cur.getBoundingClientRect() : null;
+              if (r && r.height > Math.max(480, window.innerHeight * 0.78)) break;
+              if (cur.querySelector("img") && !cur.querySelector("video, flow-media-tile, flow-image-tile, flow-video-tile")) return cur;
+              cur = cur.parentElement;
+            }
+            return editorEl.parentElement?.parentElement || null;
+          })();
         const finalDomImgs = finalBox
           ? Array.from(finalBox.querySelectorAll("img")).filter((im) => {
               if (im.closest("header, nav, .cdk-overlay-pane, flow-media-tile, flow-image-tile, flow-video-tile, [class*='gallery'], [class*='avatar'], [class*='profile'], [class*='warning'], [class*='alert']")) return false;
@@ -3414,9 +4077,9 @@
           try {
             const f = typeof gi?.firstFrame === "function" ? gi.firstFrame() : gi?.firstFrame;
             if (f && (f.id || f.mediaId)) return String(f.id || f.mediaId);
-            if (typeof gi?.ma === "function" && Array.isArray(gi.ma()) && gi.ma().length) {
-              return String(gi.ma()[0]?.id || gi.ma()[0]?.mediaId || "");
-            }
+            const arr = (typeof gi?.na === "function" && Array.isArray(gi.na()) && gi.na().length) ? gi.na()
+              : ((typeof gi?.ma === "function" && Array.isArray(gi.ma()) && gi.ma().length) ? gi.ma() : []);
+            if (arr.length) return String(arr[0]?.id || arr[0]?.mediaId || "");
             return "";
           } catch (_e) { return ""; }
         })();
@@ -3424,18 +4087,31 @@
           try {
             const r = typeof gi?.references === "function" ? gi.references() : gi?.references;
             if (Array.isArray(r) && r.length) return r.length;
-            if (typeof gi?.ma === "function" && Array.isArray(gi.ma())) return gi.ma().length;
+            if (typeof gi?.na === "function" && Array.isArray(gi.na()) && gi.na().length) return gi.na().length;
+            if (typeof gi?.ma === "function" && Array.isArray(gi.ma()) && gi.ma().length) return gi.ma().length;
             return 0;
           } catch (_e) { return 0; }
         })();
         const needCount = job.end_image_name ? 2 : 1;
-        const giHasAnyProp = Boolean(gi && ("firstFrame" in gi || typeof gi.firstFrame === "function" || "references" in gi || typeof gi.references === "function" || typeof gi.ma === "function"));
+        const giHasAnyProp = Boolean(gi && ("firstFrame" in gi || typeof gi.firstFrame === "function" || "references" in gi || typeof gi.references === "function" || typeof gi.ma === "function" || typeof gi.na === "function"));
         const finalNativeSigOk = Boolean(finalFirst) && finalRefs >= needCount;
         const giStillOk = !giHasAnyProp || Boolean(finalFirst) || finalRefs >= needCount;
         if (!finalNativeSigOk && (finalDomImgs.length < needCount || !giStillOk)) {
           throw new Error(`[v1.2.32] 提交前最终挂图硬门禁拦截：切画幅/重绘后参考图丢失 (dom=${finalDomImgs.length}/${needCount}, firstId=${finalFirst || "EMPTY"}, refs=${finalRefs})，已中止提交防烧积分！`);
         }
       }
+      // [v1.2.68] 提交前最终提示词保底恢复：防止任何 gi.clear() 或切画幅把提示词清空导致生成按钮 disabled！
+      try {
+        if (promptSig && targetPrompt) {
+          const curP = promptSig();
+          const pKeyNow = curP && typeof curP === "object" ? Object.keys(curP)[0] : "";
+          const curArr = pKeyNow && Array.isArray(curP[pKeyNow]) ? curP[pKeyNow] : [];
+          if (pKeyNow && (!curArr.length || !String(curArr[0]?.content || "").includes(snippet.slice(0, 12)))) {
+            promptSig.set({ [pKeyNow]: [{ type: "text", content: targetPrompt }] });
+            await new Promise((r) => setTimeout(r, 250));
+          }
+        }
+      } catch (_pr) {}
       await new Promise((r) => setTimeout(r, 200));
 
       // 提交前记录已存在的视频生成中卡片（flow-pending-tile）与视频卡片节点引用集合，用于提交后真实新增校验
@@ -3480,9 +4156,9 @@
       let sawNewTileAt = 0;
       let triedBtnFallback = false;
       const postWaitStart = Date.now();
-      // 按真实墙钟时长上限(12s)轮询，防止后台标签页 setTimeout 节流导致 12 轮拖成 3~14 分钟触发 180s 止损；
+      // 按真实墙钟时长上限(16s)轮询，防止后台标签页 setTimeout 节流导致拖成 3~14 分钟触发 180s 止损；
       // 同时结合网络拦截 submittedByNetJobIds / completedJobIds 共同确认已真实提交，避免已扣费生成却误报失败丢弃收割
-      while (Date.now() - postWaitStart < 12000) {
+      while (Date.now() - postWaitStart < 16000) {
         await new Promise((r) => setTimeout(r, 500));
         if (completedJobIds.has(job.job_id)) {
           return;
@@ -3491,18 +4167,17 @@
         if (postRiskErr) break;
         postCreditErr = hasNoCreditsBanner();
         if (!postCreditErr) {
-          const bTxt = (document.body?.innerText || "").slice(-1500);
-          const liveAlertNow = Array.from(document.querySelectorAll('[role="alert"], snack-bar-container, simple-snack-bar, mat-snack-bar-container')).map((n) => (n.innerText || "").trim()).join(" ");
+          const liveAlertNow = Array.from(document.querySelectorAll('[role="alert"], [role="dialog"], snack-bar-container, simple-snack-bar, mat-snack-bar-container, .mat-mdc-snack-bar-label')).map((n) => (n.innerText || "").trim()).join(" ");
           if (/知名人士|公众人物|公眾人物|prominent people|public figure|violates our policies|违反.*政策|違反.*政策/i.test(liveAlertNow)) {
             postPolicyErr = "触发政策/知名人士拦截";
             break;
           }
-          if (/异常活动|異常活動|unusual activity|actividad inusual|suspicious activity|too many requests/i.test(bTxt)) {
+          if (/异常活动|異常活動|unusual activity|actividad inusual|suspicious activity|too many requests/i.test(liveAlertNow)) {
             postRiskErr = "检测到异常活动风控提示";
             break;
           }
-          if (/点数不足|點數不足|积分不足|積分不足|无法执行此操作|無法執行此操作|not enough credits|insufficient credits|out of credits|sin cr[eé]ditos|cr[eé]ditos insuficientes/i.test(bTxt)) {
-            postCreditErr = "点数/积分不足，无法执行此操作";
+          if (/点数不足|點數不足|积分不足|積分不足|无法执行此操作|無法執行此操作|not enough credits|insufficient credits|out of credits|sin cr[eé]ditos|cr[eé]ditos insuficientes/i.test(liveAlertNow)) {
+            postCreditErr = `点数/积分不足(< 本镜(${job.seconds || 8}s)所需积分)`;
           }
         }
         if (postCreditErr) break;
@@ -3544,10 +4219,10 @@
         throw new Error(`触发异常活动风控，自动熔断冷却当前浏览器: ${postRiskErr}`);
       }
       if (postCreditErr) {
-        throw new Error(`积分不足/没有余额，自动跳过当前浏览器: ${postCreditErr}`);
+        throw new Error(`积分不足(< 本镜(${job.seconds || 8}s)所需积分)，自动跳过当前浏览器: ${postCreditErr}`);
       }
       if (!sawNewPendingTile) {
-        throw new Error("未产生新生成卡片：提交后 12s 内未检测到新 flow-pending-tile 或网络提交回执，暂标失败待核查");
+        throw new Error("未产生新生成卡片：提交后 16s 内未检测到新 flow-pending-tile 或网络提交回执，暂标失败待核查");
       }
       report(job.job_id, "submitted");
     } catch (err) {
