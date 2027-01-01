@@ -6,6 +6,33 @@
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const JOB_TIMEOUT_MS = 180000;
   const MIN_MP4_BYTES = 50000;
+  const MAX_GEMINI_VIDEO_BYTES = 100 * 1024 * 1024;
+
+  function isAllowedGoogleMediaUrl(rawUrl) {
+    try {
+      const u = new URL(String(rawUrl || ""));
+      if (u.protocol !== "https:") return false;
+      if (u.username || u.password) return false;
+      if (u.port && u.port !== "443") return false;
+      const h = u.hostname.toLowerCase();
+      return (
+        h === "googleusercontent.com" || h.endsWith(".googleusercontent.com") ||
+        h === "googlevideo.com" || h.endsWith(".googlevideo.com") ||
+        h === "google.com" || h.endsWith(".google.com") ||
+        h === "gstatic.com" || h.endsWith(".gstatic.com") ||
+        h === "googleapis.com" || h.endsWith(".googleapis.com") ||
+        h === "flow-content.google" || h.endsWith(".flow-content.google") ||
+        h === "labs.google" || h.endsWith(".labs.google")
+      );
+    } catch (_e) {
+      return false;
+    }
+  }
+
+  function isFetchableVideoUrl(rawUrl) {
+    const s = String(rawUrl || "");
+    return s.startsWith("blob:") || isAllowedGoogleMediaUrl(s);
+  }
 
   let activeJob = null;
   let scanning = false;
@@ -32,17 +59,17 @@
     const vids = document.querySelectorAll("video");
     for (const v of vids) {
       const s = v.currentSrc || v.src || "";
-      if (s && !s.startsWith("data:")) urls.add(s);
+      if (s && isFetchableVideoUrl(s)) urls.add(s);
       const srcs = v.querySelectorAll("source");
       for (const src of srcs) {
         const u = src.src || "";
-        if (u && !u.startsWith("data:")) urls.add(u);
+        if (u && isFetchableVideoUrl(u)) urls.add(u);
       }
     }
-    const links = document.querySelectorAll("a[download], a[href*='googlevideo.com'], a[href*='googleusercontent.com']");
+    const links = document.querySelectorAll("a[download], a[href*='googlevideo.com'], a[href*='googleusercontent.com'], a[href*='flow-content.google']");
     for (const a of links) {
       const h = a.href || "";
-      if (h && !h.startsWith("data:") && /video|\.mp4|googlevideo|download/i.test(h + " " + (a.getAttribute("download") || ""))) {
+      if (h && isFetchableVideoUrl(h) && /video|\.mp4|googlevideo|flow-content|download/i.test(h + " " + (a.getAttribute("download") || ""))) {
         urls.add(h);
       }
     }
@@ -101,6 +128,16 @@
     return (el.innerText || el.textContent || "").trim();
   }
 
+  function sanitizeFileName(rawName, ext) {
+    const base = String(rawName || "")
+      .replace(/^.*[\\/]/, "")
+      .replace(/[\x00-\x1f\x7f<>:"|?*]/g, "_")
+      .replace(/\.\.+/g, ".")
+      .trim()
+      .slice(0, 120);
+    return base || ("ref_image" + ext);
+  }
+
   function b64ToFile(b64, mime, fileName) {
     const clean = String(b64 || "").replace(/^data:[^;]+;base64,/, "");
     const bin = atob(clean);
@@ -108,7 +145,7 @@
     for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
     const safeMime = mime || "image/jpeg";
     const ext = safeMime.includes("png") ? ".png" : safeMime.includes("webp") ? ".webp" : ".jpg";
-    const name = fileName || ("ref_image" + ext);
+    const name = sanitizeFileName(fileName, ext);
     return new File([bytes], name, { type: safeMime, lastModified: Date.now() });
   }
 
@@ -298,16 +335,21 @@
   }
 
   async function tryFetchMp4Base64(url) {
+    if (!isFetchableVideoUrl(url)) return "";
     try {
       const opts = url.startsWith("blob:") ? {} : { credentials: "include", redirect: "follow" };
       const resp = await fetch(url, opts);
       if (!resp.ok) return "";
-      const ctype = (resp.headers.get("content-type") || "").toLowerCase();
-      if (ctype.includes("text/html") || ctype.includes("image/")) return "";
+      if (resp.url && !url.startsWith("blob:") && !isAllowedGoogleMediaUrl(resp.url)) return "";
+      const rawCt = (resp.headers.get("content-type") || "").split(";")[0].trim().toLowerCase();
+      if (rawCt && !rawCt.startsWith("video/") && rawCt !== "application/octet-stream") return "";
+      const contentLen = Number(resp.headers.get("content-length") || 0);
+      if (contentLen > 0 && contentLen > MAX_GEMINI_VIDEO_BYTES) return "";
       const buf = await resp.arrayBuffer();
+      if (buf.byteLength < MIN_MP4_BYTES || buf.byteLength > MAX_GEMINI_VIDEO_BYTES) return "";
       const bytes = new Uint8Array(buf);
       const hasFtyp = bytes.length > 16 && bytes[4] === 0x66 && bytes[5] === 0x74 && bytes[6] === 0x79 && bytes[7] === 0x70;
-      if (bytes.length < MIN_MP4_BYTES || !hasFtyp) return "";
+      if (!hasFtyp) return "";
       return bytesToBase64(bytes);
     } catch (_e) {
       return "";
@@ -331,7 +373,7 @@
       if (newUrl) {
         job.harvesting = true;
         const b64 = await tryFetchMp4Base64(newUrl);
-        const safeUrl = newUrl.startsWith("https:") ? newUrl : "";
+        const safeUrl = isAllowedGoogleMediaUrl(newUrl) ? newUrl : "";
         if (!b64 && !safeUrl) {
           job.harvesting = false;
           job.prevVideos.add(newUrl);
