@@ -16,6 +16,8 @@ function isAllowedGoogleMediaUrl(rawUrl) {
       h === "googlevideo.com" || h.endsWith(".googlevideo.com") ||
       h === "google.com" || h.endsWith(".google.com") ||
       h === "gstatic.com" || h.endsWith(".gstatic.com") ||
+      h === "googleapis.com" || h.endsWith(".googleapis.com") ||
+      h === "flow-content.google" || h.endsWith(".flow-content.google") ||
       h === "labs.google" || h.endsWith(".labs.google")
     );
   } catch (_e) {
@@ -90,6 +92,9 @@ function isAllowedSender(sender) {
         return true;
       }
       if (host === "docs.google.com" && u.pathname.startsWith("/videos/")) {
+        return true;
+      }
+      if (host === "gemini.google.com" && u.pathname.startsWith("/agent")) {
         return true;
       }
       return false;

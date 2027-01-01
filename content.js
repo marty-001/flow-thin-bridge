@@ -11,8 +11,11 @@
       return Math.random().toString(36).slice(2, 8);
     }
   }
-  const WORKER_ID = "thin_v1271_" + genWorkerSuffix();
+  const WORKER_ID = "thin_v1273_" + genWorkerSuffix();
   const IS_VIDS = location.hostname === "docs.google.com" && location.pathname.startsWith("/videos/");
+  const IS_GEMINI_AGENT = location.hostname === "gemini.google.com" && location.pathname.startsWith("/agent");
+  const IS_ALT_SITE = IS_VIDS || IS_GEMINI_AGENT;
+  const SITE_TAG = IS_GEMINI_AGENT ? "Gemini Agent" : (IS_VIDS ? "Vids" : "Flow");
   const activeJobCostMap = new Map();
   const deductedJobIds = new Set();
   let lastRawDomPoints = null;
@@ -38,7 +41,7 @@
 
   function deductLocalPointsOnSubmit(jobId) {
     // [v1.2.72] 严禁盲目预扣本地余额（未扣成或 DOM 延迟会越减越歪）；改为提交后触发真实 DOM 刷新
-    if (IS_VIDS || !jobId || deductedJobIds.has(jobId)) return;
+    if (IS_ALT_SITE || !jobId || deductedJobIds.has(jobId)) return;
     deductedJobIds.add(jobId);
   }
   let vidsInFlightCount = 0;
@@ -401,34 +404,34 @@
     }
     if (ev.data.type === "THIN_PAGE_REPORT") {
       const p = ev.data.payload || {};
-      const pendingTiles = IS_VIDS ? vidsInFlightCount : document.querySelectorAll("flow-pending-tile").length;
+      const pendingTiles = IS_ALT_SITE ? vidsInFlightCount : document.querySelectorAll("flow-pending-tile").length;
       if (p.status === "submitted") {
-        if (IS_VIDS) vidsInFlightCount = Math.max(1, vidsInFlightCount + 1);
-        if (!IS_VIDS) deductLocalPointsOnSubmit(p.job_id);
+        if (IS_ALT_SITE) vidsInFlightCount = Math.max(1, vidsInFlightCount + 1);
+        if (!IS_ALT_SITE) deductLocalPointsOnSubmit(p.job_id);
         if (!activeJobId || p.job_id === activeJobId) {
           busy = false;
           activeJobId = null;
         }
-        const waitMs = IS_VIDS ? (8000 + Math.floor(Math.random() * 4000)) : (10000 + Math.floor(Math.random() * 4000));
+        const waitMs = IS_ALT_SITE ? (8000 + Math.floor(Math.random() * 4000)) : (10000 + Math.floor(Math.random() * 4000));
         cooldownUntil = Date.now() + waitMs;
-        if (!IS_VIDS) {
+        if (!IS_ALT_SITE) {
           lastFlowPointsProbeAt = 0;
           lastAvatarProbeAt = 0;
           forceNextProbe = true;
           setTimeout(() => { refreshCreditsAndSync(true); }, 3500);
         }
-        renderPill(IS_VIDS ? `🎬 Vids 生成中 (${pendingTiles}/1) · 冷却 ${Math.round(waitMs / 1000)}s` : `⏳ 并发 ${pendingTiles}/2 · 冷却 ${Math.round(waitMs / 1000)}s`, "#0369a1");
+        renderPill(IS_ALT_SITE ? `🎬 ${SITE_TAG} 生成中 (${pendingTiles}/1) · 冷却 ${Math.round(waitMs / 1000)}s` : `⏳ 并发 ${pendingTiles}/2 · 冷却 ${Math.round(waitMs / 1000)}s`, "#0369a1");
       } else if (p.status === "completed") {
-        if (IS_VIDS) vidsInFlightCount = Math.max(0, vidsInFlightCount - 1);
+        if (IS_ALT_SITE) vidsInFlightCount = Math.max(0, vidsInFlightCount - 1);
         lastFlowPointsProbeAt = 0;
         lastAvatarProbeAt = 0; // 任务完成后强制实时刷新积分
         forceNextProbe = true;
-        if (!IS_VIDS) setTimeout(() => { refreshCreditsAndSync(true); }, 1800);
+        if (!IS_ALT_SITE) setTimeout(() => { refreshCreditsAndSync(true); }, 1800);
         // completed 是之前已提交视频生成完成的异步通知，绝不能解除当前正在提交任务的 busy 锁
-        renderPill(IS_VIDS ? "⬇️ Vids 已收割回传" : `⬇️ 已收割回传 (并发 ${pendingTiles}/2)`, "#065f46");
+        renderPill(IS_ALT_SITE ? `⬇️ ${SITE_TAG} 已收割回传` : `⬇️ 已收割回传 (并发 ${pendingTiles}/2)`, "#065f46");
       } else if (p.status === "failed") {
         lastAvatarProbeAt = 0;
-        if (IS_VIDS && p.job_id !== activeJobId) vidsInFlightCount = Math.max(0, vidsInFlightCount - 1);
+        if (IS_ALT_SITE && p.job_id !== activeJobId) vidsInFlightCount = Math.max(0, vidsInFlightCount - 1);
         if (!activeJobId || p.job_id === activeJobId) {
           busy = false;
           activeJobId = null;
@@ -465,6 +468,8 @@
             h === "googlevideo.com" || h.endsWith(".googlevideo.com") ||
             h === "google.com" || h.endsWith(".google.com") ||
             h === "gstatic.com" || h.endsWith(".gstatic.com") ||
+            h === "googleapis.com" || h.endsWith(".googleapis.com") ||
+            h === "flow-content.google" || h.endsWith(".flow-content.google") ||
             h === "labs.google" || h.endsWith(".labs.google")
           );
         } catch (_e) {
@@ -625,10 +630,10 @@
   }
 
   async function probeFlowPoints(allowAvatarClick, force = false) {
-    if (IS_VIDS) {
+    if (IS_ALT_SITE) {
       const res = await probePointsViaMain(false, force);
       if (res && res.email) cachedFlowEmail = String(res.email).trim();
-      cachedFlowCreditsText = (res && res.creditsText) ? String(res.creditsText).trim() : "Vids 秒数模式";
+      cachedFlowCreditsText = (res && res.creditsText) ? String(res.creditsText).trim() : (IS_GEMINI_AGENT ? "Gemini Agent" : "Vids 秒数模式");
       cachedFlowPoints = (res && res.credits !== null && res.credits !== undefined) ? Number(res.credits) : null;
       lastFlowPointsProbeAt = Date.now();
       return cachedFlowPoints;
@@ -667,10 +672,10 @@
 
   async function pollOnce() {
     if (!enabled) return;
-    const isProjectPage = IS_VIDS || location.pathname.includes("/project");
+    const isProjectPage = IS_ALT_SITE || location.pathname.includes("/project");
     const forceNow = forceNextProbe;
     forceNextProbe = false;
-    const pendingTiles = isProjectPage ? (IS_VIDS ? vidsInFlightCount : document.querySelectorAll("flow-pending-tile").length) : 0;
+    const pendingTiles = isProjectPage ? (IS_ALT_SITE ? vidsInFlightCount : document.querySelectorAll("flow-pending-tile").length) : 0;
     // [v1.2.71] 严禁扫描整页 document.body.innerText 误判耗尽！仅在余额真 <14 或无数值时检查实时 toast 明确归零文案
     const liveToastTxt = Array.from(document.querySelectorAll('[role="alert"], snack-bar-container, simple-snack-bar, mat-snack-bar-container'))
       .map((n) => (n.innerText || "").trim())
@@ -680,10 +685,10 @@
       (forceNow || (cachedFlowPoints === null && Date.now() - lastAvatarProbeAt > 12000) || Date.now() - lastAvatarProbeAt > 25000) &&
       (forceNow || cachedFlowPoints === null || pendingTiles === 0);
     const pts = await probeFlowPoints(shouldAvatarClick, forceNow);
-    const hasQuotaText = IS_VIDS
+    const hasQuotaText = IS_ALT_SITE
       ? false
       : (typeof pts === "number" ? pts < 14 : hasZeroToast);
-    const acctLabel = cachedFlowEmail || (IS_VIDS ? "Vids" : "Flow");
+    const acctLabel = cachedFlowEmail || SITE_TAG;
 
     if (!isProjectPage) {
       renderPill("🟡 请进入 Flow 项目页再接单", "#854d0e");
@@ -738,10 +743,10 @@
       }
     }
     if (clearingAll || uploadingImgs || busy) return;
-    const maxSlots = IS_VIDS ? 1 : 2;
+    const maxSlots = IS_ALT_SITE ? 1 : 2;
 
     if (pendingTiles >= maxSlots) {
-      renderPill(IS_VIDS ? "🎬 Vids 正在生成中，等待出片..." : `⏳ 槽位已满 (${pendingTiles}/2)，等待完成`, "#92400e");
+      renderPill(IS_ALT_SITE ? `🎬 ${SITE_TAG} 正在生成中，等待出片...` : `⏳ 槽位已满 (${pendingTiles}/2)，等待完成`, "#92400e");
       // [v1.2.71] 满槽期间也保持心跳同步余额与挂起 reload_ext_token，绝不失联或漏掉热重载
       chrome.runtime.sendMessage(
         { type: "THIN_REPORT", payload: { job_id: "worker_ping", status: "worker_ping", worker_id: WORKER_ID, credits: pts, credits_text: cachedFlowCreditsText, quota_exhausted: hasQuotaText } },
@@ -759,11 +764,11 @@
     const remMs = cooldownUntil - Date.now();
     if (remMs > 0) {
       // 若当前 0/2 完全空闲且仅剩普通提交冷却（非 1 小时额度耗尽锁），最多保留 6s 避免干等
-      if (!IS_VIDS && pendingTiles === 0 && remMs > 6000 && remMs <= 35000) {
+      if (!IS_ALT_SITE && pendingTiles === 0 && remMs > 6000 && remMs <= 35000) {
         cooldownUntil = Date.now() + 6000;
       }
       const showSec = Math.max(1, Math.ceil((cooldownUntil - Date.now()) / 1000));
-      renderPill(IS_VIDS ? `🎬 Vids 冷却 ${showSec}s` : `⏳ 并发 ${pendingTiles}/2 · 冷却 ${showSec}s`, "#0369a1");
+      renderPill(IS_ALT_SITE ? `🎬 ${SITE_TAG} 冷却 ${showSec}s` : `⏳ 并发 ${pendingTiles}/2 · 冷却 ${showSec}s`, "#0369a1");
       // 冷却期间也保持轻量心跳以接收控制台的 close_tab / probe_credits 指令
       chrome.runtime.sendMessage(
         { type: "THIN_NEXT_JOB", workerId: WORKER_ID, account: acctLabel, credits: pts, creditsText: cachedFlowCreditsText, quotaExhausted: hasQuotaText },
@@ -837,7 +842,7 @@
         window.postMessage({ type: "THIN_UPLOAD_IMAGES", token: d.upload_images_token, images: d.upload_images }, location.origin);
         return;
       }
-      if (!IS_VIDS && typeof d.effective_credits === "number") {
+      if (!IS_ALT_SITE && typeof d.effective_credits === "number") {
         if (cachedFlowPoints === null || d.effective_credits < cachedFlowPoints) {
           cachedFlowPoints = d.effective_credits;
         }
@@ -857,7 +862,7 @@
         busy = true;
         busySince = Date.now();
         activeJobId = d.job.job_id;
-        if (!IS_VIDS) activeJobCostMap.set(d.job.job_id, estCostForSeconds(d.job.seconds));
+        if (!IS_ALT_SITE) activeJobCostMap.set(d.job.job_id, estCostForSeconds(d.job.seconds));
         renderPill(`🚀 提交中: ${d.job.clip_name.slice(0, 18)}`, "#1d4ed8");
         window.postMessage({ type: "THIN_EXEC_JOB", job: d.job }, location.origin);
       } else if (d.deferred_reason && /不足|跳过|耗尽/.test(String(d.deferred_reason))) {
@@ -869,7 +874,7 @@
   }
 
   function pollSubmittedHarvest() {
-    if (IS_VIDS || !enabled) return;
+    if (IS_ALT_SITE || !enabled) return;
     try {
       chrome.runtime.sendMessage({ type: "THIN_GET_SUBMITTED" }, (res) => {
         if (chrome.runtime.lastError || !res || !res.ok) return;

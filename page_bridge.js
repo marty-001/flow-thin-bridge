@@ -3970,7 +3970,7 @@
         const nodes = document.querySelectorAll('[role="alert"], [role="dialog"], mat-dialog-container, .cdk-overlay-pane, snack-bar-container, simple-snack-bar, mat-snack-bar-container, .mat-mdc-snack-bar-label');
         for (const n of nodes) {
           const txt = (n.innerText || "").trim();
-          if (/异常活动|異常活動|unusual activity|actividad inusual|suspicious activity|too many requests|rate limit|暂时无法|暫時無法/i.test(txt)) {
+          if (/异常活动|異常活動|不尋常的活動|unusual activity|we noticed some unusual|actividad inusual|actividad sospechosa|suspicious activity|too many requests|demasiadas solicitudes|rate limit|l[ií]mite de velocidad|temporarily unavailable|暂时无法|暫時無法|暫時無法處理/i.test(txt)) {
             return txt.slice(0, 80);
           }
         }
@@ -4172,7 +4172,7 @@
             postPolicyErr = "触发政策/知名人士拦截";
             break;
           }
-          if (/异常活动|異常活動|unusual activity|actividad inusual|suspicious activity|too many requests/i.test(liveAlertNow)) {
+          if (/异常活动|異常活動|不尋常的活動|unusual activity|we noticed some unusual|actividad inusual|actividad sospechosa|suspicious activity|too many requests|demasiadas solicitudes|rate limit|l[ií]mite de velocidad|temporarily unavailable|暂时无法|暫時無法|暫時無法處理/i.test(liveAlertNow)) {
             postRiskErr = "检测到异常活动风控提示";
             break;
           }
@@ -4231,4 +4231,103 @@
       report(job.job_id, "failed", String(err.message || err));
     }
   });
+})();
+
+// ============================================================================
+// [FlowThinBridge] Flow 0-credit Image Gen helper (Nano Banana + =s0 high-res)
+// Isolated read-only/DOM-helper namespace; zero impact on video submit path.
+// Inspired by FlowCue v2.1.65 injects/ui.js (lines 12747-12820). Zero focus-steal.
+// ============================================================================
+(function () {
+  if (typeof window === "undefined" || window.__flowThinImageGen) return;
+
+  const FLOW_IMAGE_MODEL_NAMES = {
+    nano_banana_3: "Nano Banana 3",
+    nano_banana_2_1: "Nano Banana 2.1",
+    nano_banana_2_lite: "Nano Banana 2 Lite",
+  };
+
+  function extractMediaId(img) {
+    if (!img) return "";
+    const direct = String(img.getAttribute?.("data-media-id") || "").trim();
+    if (direct) return direct;
+    const src = String(img.currentSrc || img.src || "").trim();
+    const mAsb = src.match(/\/asb\/([a-zA-Z0-9_-]+)/);
+    return mAsb ? mAsb[1] : "";
+  }
+
+  function normalizeBaseSrc(src) {
+    const s = String(src || "").trim();
+    if (!s) return "";
+    return s.split("?")[0].replace(/=[a-zA-Z0-9_-]+$/, "");
+  }
+
+  function buildHighResCandidateUrls(rawSrc) {
+    const src = String(rawSrc || "").trim();
+    if (!src) return [];
+    const cands = [];
+    const add = (u) => {
+      if (u && !cands.includes(u)) cands.push(u);
+    };
+    if (/\/asb\/|googleusercontent\.com/i.test(src)) {
+      const stripped = src.replace(/=[a-zA-Z0-9_-]+(?=(?:\?|$))/, "");
+      if (stripped !== src) {
+        add(`${stripped}=s0`);
+        add(`${stripped}=s2048`);
+      }
+    }
+    add(src);
+    return cands;
+  }
+
+  function collectImageTiles() {
+    const imgs = Array.from(
+      document.querySelectorAll(
+        "flow-image-tile img, flow-tile-container img.fluid-image, flow-tile-container img[data-media-id], img.fluid-image[data-media-id]"
+      )
+    );
+    const out = [];
+    const seen = new Set();
+    for (const img of imgs) {
+      if (!img || !img.isConnected || seen.has(img)) continue;
+      seen.add(img);
+      if (img.closest("flow-prompt-box, .base-prompt-box, flow-ingredient-bar, .cdk-overlay-container")) {
+        continue;
+      }
+      const src = String(img.currentSrc || img.src || "").trim();
+      if (!src || src.startsWith("data:image/svg")) continue;
+      const mediaId = extractMediaId(img);
+      const baseSrc = normalizeBaseSrc(src);
+      out.push({
+        mediaId,
+        baseSrc,
+        src,
+        highResUrls: buildHighResCandidateUrls(src),
+      });
+    }
+    return out;
+  }
+
+  function snapshotTileIds() {
+    const ids = new Set();
+    for (const t of collectImageTiles()) {
+      ids.add(t.mediaId || t.baseSrc);
+    }
+    return ids;
+  }
+
+  function findNewTiles(beforeSet) {
+    const prev = beforeSet instanceof Set ? beforeSet : new Set();
+    return collectImageTiles().filter((t) => !prev.has(t.mediaId || t.baseSrc));
+  }
+
+  window.__flowThinImageGen = {
+    MODEL_NAMES: FLOW_IMAGE_MODEL_NAMES,
+    extractMediaId,
+    normalizeBaseSrc,
+    buildHighResCandidateUrls,
+    collectImageTiles,
+    snapshotTileIds,
+    findNewTiles,
+  };
 })();
