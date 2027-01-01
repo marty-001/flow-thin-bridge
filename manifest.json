@@ -1,6 +1,6 @@
 {
   "manifest_version": 3,
-  "name": "Flow 极薄桥接插件",
+  "name": "多平台 极薄桥接插件",
   "version": "1.2.73",
   "description": "零状态极薄插件：仅负责从本地控制台领单并在 Google Flow / Google Vids / Gemini Agent 提交生成，结果直接回传后端静默下载（含多浏览器防睡眠保活）。",
   "icons": {
@@ -10,7 +10,7 @@
     "128": "icons/icon128.png"
   },
   "action": {
-    "default_title": "Flow 极薄桥接插件",
+    "default_title": "多平台 极薄桥接插件",
     "default_icon": {
       "16": "icons/icon16.png",
       "32": "icons/icon32.png",

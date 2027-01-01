@@ -1,7 +1,7 @@
 <div align="center">
-  <img src="icons/thin_butterfly_hq.png" alt="Flow 极薄桥接插件" width="136" height="136" />
-  <h1>Flow 极薄桥接插件（Flow Thin Bridge）</h1>
-  <p><b>面向 Google Flow 与 Google Vids 的轻量级批量自动化桥接插件</b></p>
+  <img src="icons/thin_butterfly_hq.png" alt="多平台 极薄桥接插件" width="136" height="136" />
+  <h1>多平台 极薄桥接插件（Flow Thin Bridge）</h1>
+  <p><b>面向 Google Flow、Google Vids 与 Gemini Agent 的轻量级批量自动化桥接插件</b></p>
   <p>
     <img src="https://img.shields.io/badge/Manifest-V3-10b981?style=flat-square" alt="MV3" />
     <img src="https://img.shields.io/badge/Browser-Chrome%20%7C%20Brave%20%7C%20Edge-6366f1?style=flat-square" alt="browser" />
@@ -13,15 +13,15 @@
 
 ## 一、项目简介
 
-**Flow 极薄桥接插件**是一款面向 **Google Flow** 与 **Google Vids** 的轻量级批量自动化桥接插件，可无缝搭配 **反重力（Antigravity）、Codex、Claude Code、Cursor** 等各类支持本地脚本运行的 AI 工具及本地调度端使用。
+**多平台 极薄桥接插件**是一款面向 **Google Flow**、**Google Vids** 与 **Gemini Agent** 的轻量级批量自动化桥接插件，可无缝搭配 **反重力（Antigravity）、Codex、Claude Code、Cursor** 等各类支持本地脚本运行的 AI 工具及本地调度端使用。
 
 插件采用**「调度与执行分离」**架构：任务编排、提示词撰写、时长计算、质检重跑与成片剪辑由 AI 工具或本地调度端统一管理；插件本身轻巧精简、不缓存任务进度（网页刷新或重开均不丢单），仅在浏览器后台自动领单并在当前登录态内静默执行，全程不抢占前台焦点、大幅节省 AI 额度。
 
 ```mermaid
 flowchart LR
     A["AI 工具 / 本地调度端\n(反重力 · Codex · Claude Code · 自建脚本)"] -->|"写队列 · 算秒数 · 质检合片"| B["本地轻量后台\nhttp://127.0.0.1:8788"]
-    B -->|"GET /api/thin/next-job\n派单 · 传参考图"| C["Flow 极薄桥接插件\n(可多开浏览器分身并行)"]
-    C -->|"静默传图 · 动态节流提交\n自动切换模型/画幅/秒数"| D["Google Flow / Google Vids"]
+    B -->|"GET /api/thin/next-job\n派单 · 传参考图"| C["多平台 极薄桥接插件\n(可多开浏览器分身并行)"]
+    C -->|"静默传图 · 动态节流提交\n自动切换模型/画幅/秒数"| D["Google Flow / Google Vids / Gemini Agent"]
     D -->|"出片直链 / 登录态直传\n实时刷新剩余积分/秒数"| C
     C -->|"POST /api/thin/report\n自动回传命名存盘"| B
 ```
